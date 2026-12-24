@@ -43,7 +43,7 @@ const DEP = {'x.smoke': ['x.sticks', 'x.smyrs', 'x.smquit'], 'x.alcohol': ['x.al
 
 function hpiGroups() {
   const many = S.cc.length > 1, G = [{k: 'ex', t: 'Live follow-ups', qs: extras('hpi')},
-    {k: 'open', t: 'The patient’s own story', say: S.only ? 'Magandang araw po. Ako po si ___, medical student. Maaari ko po ba kayong makausap tungkol sa nararamdaman ninyo?' : '', qs: [q('h.open', 'patient’s own account', 'Ano po ang nangyari? Pakikwento po mula sa simula.', 'What happened? Please tell me from the beginning.', 'text', null, {flag: 1, why: 'Let the patient talk for a minute or two without interrupting. Write their exact words.'}), q('h.other', 'other problems mentioned', 'Bukod po riyan, ano pa ang nararamdaman ninyo? May iba pa po ba?', 'Besides that, what else do you feel? Anything else?', 'text', null, {why: 'Keep asking “anything else?” until the answer is no.'})]}];
+    {k: 'open', t: 'The patient’s own story', say: S.only ? 'Magandang araw po. Ako po si ___, medical student. Maaari ko po ba kayong makausap tungkol sa nararamdaman ninyo?' : '', qs: [q('h.open', 'patient’s own account', 'Ano po ang nangyari? Pakikwento po mula sa simula.', 'What happened? Please tell me from the beginning.', 'text', null, {key: 1, why: 'Let the patient talk for a minute or two without interrupting. Write their exact words.'}), q('h.other', 'other problems mentioned', 'Bukod po riyan, ano pa ang nararamdaman ninyo? May iba pa po ba?', 'Besides that, what else do you feel? Anything else?', 'text', null, {why: 'Keep asking “anything else?” until the answer is no.'})]}];
   for (const k of S.cc) PARTS(M(k), s => k + '.' + s, c).forEach(([t, qs], i) => G.push({k: k + i, t: many ? `${cap(M(k).n)}: ${t[0].toLowerCase() + t.slice(1)}` : t, qs}));
   G.push({k: 'course', t: 'From the first day until now', qs: COURSE(adm())}, {k: 'treat', t: 'Treatment, tests and past episodes', qs: TREAT(adm())});
   const ask = new Map(); for (const k of S.cc) for (const [s, why, fl] of M(k).ask) { const o = ask.get(s); if (!o || (fl && !o[1])) ask.set(s, [why, fl]) }
@@ -188,47 +188,44 @@ function control(x, inline) {
 const lines2 = x => { const a = S.lang === 'fil' && x.fil ? x.fil : x.en || x.fil, b = a === x.fil ? x.en : x.fil; return [a, b] };
 const live = () => ai || aiKey;
 function card(x) {
-  const [a, b] = lines2(x), because = x.sub ? `Because the patient reports ${x.sub}` : x.from ? (/^gap check/.test(x.from) ? `Found in ${x.from}` : `Because of this answer: ${x.from}`) : '', id = E(x.id);
-  return `<section class="card" id="open">${because ? `<p class="bc">${E(because)}</p>` : ''}<h3 tabindex="-1">${E(a)}</h3>${b ? `<p class="alt">${E(b)}</p>` : ''}${x.why || x.flag ? `<p class="why">${x.flag ? '<b>Red flag question.</b> ' : ''}${E(x.why || '')}</p>` : ''}${control(x)}${x.ty === 'text' ? '' : writeBox(x.id, 'What the patient said')}<button type="button" class="go" data-act="done" data-id="${id}">Next</button><div class="foot">${x.ty !== 'yn' ? `<button type="button" data-act="unsure" data-id="${id}">Patient doesn’t know</button>` : ''}<button type="button" data-act="skip" data-id="${id}">Skip for now</button>${answered(x.id) ? `<button type="button" data-act="clear" data-id="${id}">Clear answer</button>` : ''}${live() && !(S.lv && S.tab === 'hpi') ? `<button type="button" data-act="aiq" data-id="${id}">Ask AI what to follow up</button>` : ''}</div></section>`;
+  const [a, b] = lines2(x), because = x.sub ? `They said yes to ${x.sub}` : x.from ? (/^gap check/.test(x.from) ? `Found in ${x.from}` : `Follow-up on ${x.from}`) : '', id = E(x.id);
+  return `<section class="card" id="open">${x.flag ? '<p class="rf">Red flag</p>' : ''}<h2 tabindex="-1">${E(a)}</h2>${b ? `<p class="alt">${E(b)}</p>` : ''}${because ? `<p class="bc">${E(because)}</p>` : ''}${control(x)}${x.ty === 'text' ? '' : writeBox(x.id, 'What the patient said')}<div class="more"><button type="button" data-act="unsure" data-id="${id}" aria-pressed="${!!S.a[x.id]?.u}">Patient doesn’t know</button>${live() && !(S.lv && S.tab === 'hpi') ? `<button type="button" data-act="aiq" data-id="${id}">Ask AI about this</button>` : ''}${x.why ? `<details><summary>Why ask this</summary><p>${E(x.why)}</p></details>` : ''}</div></section>`;
 }
-const tags = x => x.flag ? '<span class="tag">Red flag</span>' : x.key ? '<span class="tag k">Matters here</span>' : '';
-const row = x => answered(x.id) ? `<button type="button" class="row done${x.sub ? ' sub' : ''}" data-act="open" data-id="${E(x.id)}"><span class="lab">${E(cap(x.l))}</span><span class="a">${E(cap(val(x)))}</span></button>` : `<button type="button" class="row${x.sub ? ' sub' : ''}" data-act="open" data-id="${E(x.id)}"><span>${E(lines2(x)[0])}</span>${tags(x)}</button>`;
-function gridRow(x, all, why) {
-  const v = S.a[x.id]?.v, subs = all.filter(f => f.sub && f.id.startsWith(x.id + '.')), id = E(x.id), miss = open_(subs).length;
-  const box = S.fo === x.id ? `<div class="in">${writeBox(x.id, 'What the patient said')}${subs.map(f => `<div class="f"><h3>${E(lines2(f)[0])}</h3><p class="alt">${E(lines2(f)[1])}</p>${control(f, 1)}</div>`).join('')}<button type="button" class="go" data-act="fold" data-id="${id}">Done</button></div>`
-    : v === 'yes' || note(x.id) ? `<button type="button" class="sum" data-act="wr" data-id="${id}"><b>${E(cap(detail(x)) || 'No details yet')}</b>${miss ? `<span class="tag">${miss} more to ask</span>` : ''}</button>` : '';
-  return `<div class="q" id="q-${id}"><div><p>${E(lines2(x)[0])}</p><p class="lab">${E(cap(x.l))}${why && x.why && !/^Asked/.test(x.why) ? `. ${E(x.why)}` : ''} ${why ? '' : tags(x)}</p></div><div class="t3" role="group" aria-label="${E(x.l)}">${btn('g', x.id, 'yes', 'Yes', v === 'yes')}${btn('g', x.id, 'no', 'No', v === 'no')}${btn('g', x.id, 'unsure', '?', v === 'unsure', 'aria-label="Not sure"')}<button type="button" class="wr" data-act="wr" data-id="${id}" aria-expanded="${S.fo === x.id}">Write</button></div>${box}</div>`;
+const row = x => `<button type="button" class="row${x.sub ? ' sub' : ''}" data-act="open" data-id="${E(x.id)}"><span>${E(answered(x.id) ? cap(x.l) : lines2(x)[0])}</span>${answered(x.id) ? `<b>${E(cap(val(x)))}</b>` : x.flag ? '<span class="rf">Red flag</span>' : ''}</button>`;
+function gridRow(x, all, plain) {
+  const v = S.a[x.id]?.v, subs = all.filter(f => f.sub && f.id.startsWith(x.id + '.')), id = E(x.id), miss = open_(subs).length, on = S.fo === x.id;
+  const box = on ? `<div class="in">${x.why && !/^Asked/.test(x.why) ? `<p class="alt">${E(x.why)}</p>` : ''}${writeBox(x.id, 'What the patient said')}${subs.map(f => `<div class="f"><h3>${E(lines2(f)[0])}</h3>${control(f, 1)}</div>`).join('')}<div class="more">${btn('g', x.id, 'unsure', 'Patient doesn’t know', v === 'unsure')}</div><button type="button" class="ok" data-act="fold" data-id="${id}">Done</button></div>`
+    : v === 'yes' || v === 'unsure' || note(x.id) ? `<button type="button" class="sum" data-act="wr" data-id="${id}">${E(v === 'unsure' ? 'Patient unsure' + paren(x.id) : cap(detail(x)) || 'Add details')}${miss && detail(x) ? ` <u>${miss} more to ask</u>` : ''}</button>` : '';
+  return `<div class="q" id="q-${id}"><button type="button" class="qt" data-act="wr" data-id="${id}" aria-expanded="${on}"><span>${E(lines2(x)[0])}</span><small>${E(cap(x.l))}${x.flag && !plain ? ' <span class="rf">Red flag</span>' : ''} <u>Note</u></small></button><div class="t2" role="group" aria-label="${E(x.l)}">${btn('g', x.id, 'yes', 'Yes', v === 'yes')}${btn('g', x.id, 'no', 'No', v === 'no')}</div>${box}</div>`;
 }
 const TITLE = {ident: 'Identifying data', hpi: 'Present illness', ros: 'Review of systems', past: 'Past history', ob: 'OB-GYN history', fam: 'Family history', soc: 'Personal and social history'};
-const groupBody = (g, why) => `${g.say ? `<p class="say">${E(g.say)}</p>` : ''}${g.grid ? g.qs.filter(x => !x.sub).map(x => gridRow(x, g.qs, why)).join('') + (g.qs.some(x => !x.sub && !x.flag && !answered(x.id)) ? `<button type="button" class="rest" data-act="restno" data-id="${g.k}">I asked the rest: all no</button>` : '') : g.qs.map(x => x.id === S.open ? card(x) : row(x)).join('')}`;
-function drawSection(s, all) {
-  const nx = all[all.indexOf(s) + 1], hpi = s.id === 'hpi', red = hpi ? open_(flat(s)).filter(x => x.flag).length : 0;
-  const body = hpi ? s.groups.map((g, i) => { const on = S.g === g.k, l = open_(g.qs), r = l.filter(x => x.flag).length, nxg = s.groups[i + 1]; return `<section class="part${on ? ' on' : ''}" id="p-${g.k}"><button type="button" class="gh" data-act="part" data-v="${g.k}" aria-expanded="${on}"><span>${E(g.t)}</span>${r ? `<span class="tag">${r} red flag${r > 1 ? 's' : ''}</span>` : ''}<i class="${l.length ? '' : 'ok'}">${l.length || '✓'}</i></button>${on ? groupBody(g, 1) + (nxg ? `<button type="button" class="np" data-act="part" data-v="${nxg.k}">Next part: ${E(low(nxg.t))}</button>` : '') : ''}</section>` }).join('')
-    : s.groups.map(g => `<section class="g">${g.t ? `<h2>${E(cap(g.t))}</h2>` : ''}${groupBody(g)}</section>`).join('');
-  return `<div class="sec"><h1>${TITLE[s.id]}</h1><p>${E(s.sub)}</p></div><div class="${hpi ? 'parts' : ''}">${body}</div>` + (red ? `<section class="miss"><h2>${red} red flag question${red > 1 ? 's' : ''} not asked yet</h2><p>Finish these before leaving the HPI.</p><button type="button" class="row" data-act="tab" data-v="check"><b>Show them</b></button></section>` : '') + (hpi ? drawAudit() : '') +
-    `<div class="next">${live() && !hpi ? `<button type="button" class="alt2" data-act="suggest">${busy ? 'Thinking…' : 'Suggest more questions'}</button>` : ''}<button type="button" data-act="tab" data-v="${nx ? nx.id : 'check'}">${nx ? 'Next: ' + TITLE[nx.id].toLowerCase().replace('ob-gyn', 'OB-GYN') : 'Check what is missing'}</button></div>`;
+const name = (s, g) => cap(g.t) || TITLE[s.id];
+function drawSection(s) {
+  const g = s.groups.find(g => g.k === S.g), x = g && g.qs.find(x => x.id === S.open);
+  if (!g) return `<div class="sec"><h1>${TITLE[s.id]}</h1></div>${s.id === 'hpi' && (S.audit || busy === 'audit') ? drawAudit() : ''}${s.groups.map(g => { const l = open_(g.qs), red = l.some(x => x.flag); return `<button type="button" class="row" data-act="part" data-v="${g.k}"><span>${E(name(s, g))}</span>${l.length ? `<span class="${red ? 'rf' : 'n'}">${l.length} left</span>` : '<b>Done</b>'}</button>` }).join('')}${s.id === 'hpi' && !S.audit && busy !== 'audit' ? drawAudit() : ''}`;
+  const main = g.qs.filter(x => !x.sub || !g.grid), done = main.filter(x => answered(x.id)).length;
+  return `<button type="button" class="crumb" data-act="parts"><span>${E(name(s, g))}</span><span>${x ? g.qs.indexOf(x) + 1 : done} of ${x ? g.qs.length : main.length}</span></button><div class="prog"><i style="width:${Math.round(done / main.length * 100)}%"></i></div>` +
+    (g.say && (!x || g.qs.indexOf(x) === 0) ? `<p class="say">${E(g.say)}</p>` : '') +
+    (g.grid ? g.qs.filter(x => !x.sub).map(x => gridRow(x, g.qs, g.k === 'red')).join('') + (g.qs.some(x => !x.sub && !x.flag && !answered(x.id)) ? '<button type="button" class="rest" data-act="restno">I asked the rest: all no</button>' : '') : x ? card(x) : g.qs.map(row).join(''));
 }
-const drawAudit = () => { const a = S.audit; return `<section class="aud" id="aud"><h2>${busy === 'audit' ? 'Checking the whole HPI for gaps…' : !live() ? 'Check the HPI for gaps' : !a ? 'Check the HPI for gaps' : a.n ? `Gap check ${a.r}: ${a.n} more to ask` : 'Live AI has nothing more to ask'}</h2><p>${busy === 'audit' ? 'Live AI is reading everything you wrote.' : !live() ? 'Live AI can read the full HPI and list what is missing, vague or contradictory. It is off right now.' : !a ? 'Live AI reads the full HPI and lists what is missing, vague or contradictory. It repeats after you answer, until it finds nothing more.' : E(a.t) + (a.n ? '' : ' This does not replace the red flag questions or your own judgment.')}</p>${busy === 'audit' ? '' : `<button type="button" class="b main" data-act="${live() ? 'audit' : 'menu'}">${live() ? (a ? 'Check again' : 'Check for gaps') : 'Turn on live AI'}</button>`}</section>` };
-const TOP = ['chest', 'dysp', 'cough', 'fever', 'abd', 'head', 'diar', 'weak', 'dizz', 'gib'];
+const drawAudit = () => { const a = S.audit; return `<section class="aud" id="aud"><h3>${busy === 'audit' ? 'Checking the whole HPI for gaps…' : !live() ? 'Check the HPI for gaps' : !a ? 'Check the HPI for gaps' : a.n ? `Gap check ${a.r}: ${a.n} more to ask` : 'Live AI has nothing more to ask'}</h3><p>${busy === 'audit' ? 'Live AI is reading everything you wrote.' : !live() ? 'Live AI can list what is missing or vague. It is off right now.' : !a ? 'Live AI reads the whole HPI and asks what is missing, until it finds nothing more.' : E(a.t) + (a.n ? '' : ' Still finish the red flags.')}</p>${busy === 'audit' ? '' : `<button type="button" class="ok" data-act="${live() ? 'audit' : 'menu'}">${live() ? (a ? 'Check again' : 'Check for gaps') : 'Turn on live AI'}</button>`}</section>` };
 function drawStart() {
-  const seg = (k, o) => `<div class="seg">${o.map(([v, l]) => btn('set', k, v, l, S[k] === v)).join('')}</div>`, any = Object.keys(S.a).length;
-  return `<section class="hero"><h1>What brought the patient in?</h1><p class="fl">“Ano po ang dahilan ng pagpunta ninyo sa ospital?”</p><label class="vh" for="cc">Chief complaint</label><input id="cc" value="${E(S.ccText)}" autocomplete="off" placeholder="Type it in English or Filipino" enterkeyhint="done"><p id="cchint" role="status"></p><div class="chips">${Object.keys(MOD).sort((a, b) => (TOP.indexOf(a) + 1 || 99) - (TOP.indexOf(b) + 1 || 99)).filter(k => S.more || TOP.includes(k) || S.cc.includes(k)).map(k => btn('cc', k, k, E(MOD[k].t), S.cc.includes(k))).join('')}${S.more ? '' : `<button type="button" class="mr" data-act="more">Show all ${Object.keys(MOD).length}</button>`}</div></section>
-  <div class="setup"><div><span class="l">What to cover</span><div class="seg">${btn('cover', 'only', '', 'Full history', !S.only)}${btn('cover', 'only', '1', 'HPI only', S.only)}</div></div><div class="two"><div><label class="l" for="age">Age</label><input id="age" inputmode="numeric" value="${E(S.age)}" placeholder="Years"></div><div><span class="l">Sex</span>${seg('sex', [['Female', 'Female'], ['Male', 'Male']])}</div><div><span class="l">Where you are</span>${seg('set', [['admission', 'Ward or ER'], ['consult', 'Clinic']])}</div></div>
-  <button type="button" class="big" data-act="begin">${any ? 'Continue the interview' : S.only ? 'Start the HPI' : 'Start the interview'}</button>${any || S.ccText ? '<button type="button" class="big alt2" data-act="new">New patient</button>' : ''}
-  <p class="note">Answers are saved on this device. When live AI is on, age, sex and answers are also sent to the AI. Use initials, never full names. This is a study aid: it does not diagnose, so check findings with your resident or preceptor.</p></div>`;
+  const seg = (k, o) => `<div class="seg">${o.map(([v, l]) => btn('set', k, v, l, S[k] === v)).join('')}</div>`;
+  return `<section class="start"><h1><label for="cc">What brought the patient in?</label></h1><input id="cc" value="${E(S.ccText)}" autocomplete="off" placeholder="English or Filipino" enterkeyhint="done"><p id="cchint" role="status"></p>${S.more ? `<div class="chips">${Object.keys(MOD).map(k => btn('cc', k, k, E(MOD[k].t), S.cc.includes(k))).join('')}</div>` : '<button type="button" class="link" data-act="more">Choose from a list</button>'}
+  <div class="two"><div><label class="l" for="age">Age</label><input id="age" inputmode="numeric" value="${E(S.age)}"></div><div><span class="l">Sex</span>${seg('sex', [['Female', 'Female'], ['Male', 'Male']])}</div></div>
+  <div><span class="l">Cover</span><div class="seg">${btn('cover', 'only', '1', 'HPI only', S.only)}${btn('cover', 'only', '', 'Full history', !S.only)}</div></div>
+  <div><span class="l">Seen in</span>${seg('set', [['admission', 'Ward or ER'], ['consult', 'Clinic']])}</div>
+  ${Object.keys(S.a).length || S.ccText ? '<button type="button" class="link" data-act="new">Clear and start a new patient</button>' : ''}
+  <p class="fine">Saved on this device. When live AI is on, age, sex and answers are also sent to the AI. Use initials, never full names. A study aid: it does not diagnose.</p></section>`;
 }
 function drawCheck(secs) {
-  const seen = new Set(), it = secs.flatMap(s => s.groups.flatMap(g => g.qs.map(x => ({s, g, x})))).filter(({x}) => !answered(x.id) && !seen.has(x.id) && seen.add(x.id));
-  const red = it.filter(i => i.x.flag), key = it.filter(i => !i.x.flag && i.x.key), rest = it.filter(i => !i.x.flag && !i.x.key), us = new Set(), uns = secs.flatMap(s => flat(s).filter(x => (S.a[x.id]?.u || S.a[x.id]?.v === 'unsure') && !us.has(x.id) && us.add(x.id)).map(x => ({s, x})));
-  const r = ({s, x}) => `<button type="button" class="row" data-act="jump" data-id="${E(x.id)}" data-v="${s.id}"><span>${E(cap(x.sub ? x.sub + ': ' + x.l : x.l))}<br><span class="lab">${E(lines2(x)[0])}</span></span><span class="lab">${s.t}</span></button>`;
-  const total = new Set(secs.flatMap(flat).map(x => x.id)).size, blk = (t, p, l) => l.length ? `<section class="miss"><h2>${t}</h2><p>${p}</p>${l.map(r).join('')}</section>` : '';
-  return `<div class="sec"><h1>${it.length ? `${it.length} of ${total} questions not asked yet` : 'Every question is covered'}</h1><p>${red.length ? 'Start with the red flags. Tap a question to go to it.' : 'No red flag questions are left.'}</p></div>` +
-    blk(`${red.length} red flags not asked`, 'Do not leave the bedside without these.', red) + blk('Matters for this complaint', 'Risk factors and history that change the differentials.', key) + blk('Patient was not sure', 'Check with a relative, the chart or the medicine boxes.', uns) +
-    `<section class="g"><h2>Before you leave</h2><p class="say">Uulitin ko po ang mga sinabi ninyo para masiguro kong tama. Pakitama po ako kung may mali.</p><p class="say">May gusto pa po ba kayong idagdag o itanong? Maraming salamat po.</p></section>` +
-    secs.map(s => { const l = rest.filter(i => i.s === s); return l.length ? `<section class="g"><h2>${TITLE[s.id]}: ${l.length} left</h2>${l.slice(0, 6).map(r).join('')}${l.length > 6 ? `<button type="button" class="row" data-act="tab" data-v="${s.id}"><b>Open this section for ${l.length - 6} more</b></button>` : ''}</section>` : '' }).join('') +
-    `<div class="next">${live() ? `<button type="button" class="alt2" data-act="suggest">${busy ? 'Thinking…' : 'Suggest more questions'}</button>` : ''}<button type="button" data-act="tab" data-v="write">Open the write-up</button></div>`;
+  const seen = new Set(), it = secs.flatMap(s => flat(s).map(x => ({s, x}))).filter(({x}) => !answered(x.id) && !seen.has(x.id) && seen.add(x.id)), us = new Set(), uns = secs.flatMap(s => flat(s).filter(x => (S.a[x.id]?.u || S.a[x.id]?.v === 'unsure') && !us.has(x.id) && us.add(x.id)).map(x => ({s, x})));
+  const r = ({s, x}) => `<button type="button" class="row" data-act="jump" data-id="${E(x.id)}" data-v="${s.id}"><span>${E(cap(x.sub ? x.sub + ': ' + x.l : x.l))}</span></button>`, red = it.filter(i => i.x.flag), key = it.filter(i => !i.x.flag && i.x.key), rest = it.filter(i => !i.x.flag && !i.x.key);
+  const fold = (t, l) => l.length ? `<details class="fold"><summary><span>${t}</span><span class="n">${l.length}</span></summary>${l.map(r).join('')}</details>` : '';
+  return `<div class="sec"><h1>${red.length ? `<span class="rf">${red.length} red flag${red.length > 1 ? 's' : ''}</span> not asked` : it.length ? 'All red flags asked' : 'Every question is covered'}</h1></div>${red.map(r).join('')}${fold('Matters for this complaint', key)}${fold('Patient was not sure', uns)}${fold('Everything else', rest)}${fold2()}`;
 }
-const drawWrite = () => `<div class="sec"><h1>Write-up</h1><p>Only what you asked is written here. Add the full name and birthday in your own document.</p></div><div class="next" style="margin-top:16px"><button type="button" data-act="copy">Copy the write-up</button></div><div class="doc">${docHTML(writeup())}</div>`;
+const fold2 = () => `<details class="fold"><summary><span>Closing lines to say</span></summary><p class="say">Uulitin ko po ang mga sinabi ninyo para masiguro kong tama. Pakitama po ako kung may mali.</p><p class="say">May gusto pa po ba kayong idagdag o itanong? Maraming salamat po.</p></details>`;
+const drawWrite = () => `<div class="sec"><h1>Write-up</h1></div><div class="doc">${docHTML(writeup())}</div>`;
 
 let list0 = [];
 const cur = () => sections().find(s => s.id === S.tab), groupOf = (s, id) => s?.groups.find(g => g.qs.some(x => x.id === id));
@@ -236,49 +233,55 @@ const enter = g => { S.g = g?.k || null; S.fo = null; S.open = g && !g.grid ? op
 function draw(scroll) {
   save();
   const secs = shown(), work = S.tab !== 'start'; if (work && !['check', 'write'].includes(S.tab) && !secs.some(s => s.id === S.tab)) S.tab = 'hpi';
-  document.body.classList.toggle('work', work);
   $('#whotext').textContent = [[S.age, S.sex && S.sex[0]].filter(Boolean).join(' '), S.ccText].filter(Boolean).join(', ') || 'New patient';
-  $('#lang').textContent = S.lang === 'fil' ? 'Filipino' : 'English';
   const x0 = $('#tabs').scrollLeft;
-  $('#tabs').innerHTML = [['start', 'Start'], ...secs.map(s => [s.id, s.t, left(s)]), ['check', 'Check'], ['write', 'Write-up']].map(([id, t, n]) => `<button type="button" data-act="tab" data-v="${id}" ${S.tab === id ? 'aria-current="true"' : ''}>${t}${n == null ? '' : n ? `<i title="${n} left">${n}</i>` : '<i class="ok" title="Complete">✓</i>'}</button>`).join('');
+  $('#tabs').innerHTML = [['start', 'Start'], ...secs.map(s => [s.id, s.t]), ['check', 'Check'], ['write', 'Write-up']].map(([id, t]) => `<button type="button" data-act="tab" data-v="${id}" ${S.tab === id ? 'aria-current="true"' : ''}>${t}</button>`).join('');
   $('#tabs').scrollLeft = x0;
   const wasOpen = !!$('#alerts details[open]'), al = work ? ALERTS.filter(a => a[0](c)) : [], alKey = al.map(a => a[1]).join();
-  if ($('#alerts').dataset.k !== alKey) { $('#alerts').dataset.k = alKey; $('#alerts').innerHTML = al.length ? `<details ${wasOpen ? 'open' : ''}><summary>${E(al[0][1])}${al.length > 1 ? ` and ${al.length - 1} more` : ''}</summary>${al.map(a => `<p>${al.length > 1 ? `<b>${E(a[1])}.</b> ` : ''}${E(a[2])}</p>`).join('')}</details>` : '' }
+  if ($('#alerts').dataset.k !== alKey) { $('#alerts').dataset.k = alKey; $('#alerts').innerHTML = al.length ? `<details ${wasOpen ? 'open' : ''}><summary><span>${E(al[0][1])}</span><u>${al.length > 1 ? `+${al.length - 1} more` : 'What to do'}</u></summary>${al.map(a => `<p>${al.length > 1 ? `<b>${E(a[1])}.</b> ` : ''}${E(a[2])}</p>`).join('')}</details>` : '' }
   const s = secs.find(s => s.id === S.tab); list0 = s ? flat(s) : [];
-  $('#main').innerHTML = S.tab === 'start' ? drawStart() : S.tab === 'check' ? drawCheck(secs) : S.tab === 'write' ? drawWrite() : drawSection(s, secs);
+  $('#main').innerHTML = S.tab === 'start' ? drawStart() : S.tab === 'check' ? drawCheck(secs) : S.tab === 'write' ? drawWrite() : drawSection(s);
   if (S.tab === 'start') hint();
-  const st = $('#side').scrollTop; $('#side').innerHTML = work && S.tab !== 'write' && matchMedia('(min-width:1100px)').matches ? `<h1>Write-up so far</h1><div class="doc">${docHTML(writeup())}</div>` : ''; $('#side').scrollTop = st;
-  $('#said').hidden = !s; bar();
-  if (scroll === 'top') { scrollTo(0, 0); $('#tabs [aria-current]')?.scrollIntoView({inline: 'center', block: 'nearest'}) }
-  if (scroll === 'open') reveal();
+  bar();
+  if (scroll) { scrollTo(0, 0); $('#tabs [aria-current]')?.scrollIntoView({inline: 'center', block: 'nearest'}); const el = $('#open'); if (el) (fine && !el.querySelector('.ctl button') && el.querySelector('textarea,input') || el.querySelector('h2')).focus({preventScroll: true}) }
 }
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches, fine = matchMedia('(pointer:fine)').matches;
-function reveal(id) {
-  const el = (id && document.getElementById(id)) || $('#open') || (S.fo && document.getElementById('q-' + S.fo)) || (S.g && document.getElementById('p-' + S.g)); if (!el) return;
-  scrollTo({top: el.getBoundingClientRect().top + scrollY - $('#top').offsetHeight - $('#alerts').offsetHeight - (el.id === 'open' ? Math.min(72, innerHeight * .08) : 0), behavior: calm ? 'auto' : 'smooth'});
-  if (el.id === 'open') (fine && !el.querySelector('.ctl button') && el.querySelector('textarea,input') || el.querySelector('h3')).focus({preventScroll: true});
-}
+function reveal(id) { const el = document.getElementById(id); if (el) scrollTo({top: el.getBoundingClientRect().top + scrollY - $('#top').offsetHeight - $('#alerts').offsetHeight - 8, behavior: calm ? 'auto' : 'smooth'}) }
+let trail = []; const mark = () => { trail.push({tab: S.tab, g: S.g, open: S.open}); if (trail.length > 200) trail.shift() };
 function goTo(tab, id, keep) { // open one question wherever it lives
-  if (!keep) S.back = null; S.tab = tab; const s = cur(), g = groupOf(s, id), parent = g?.grid && g.qs.find(x => !x.sub && (x.id === id || id.startsWith(x.id + '.')));
-  S.g = tab === 'hpi' ? g?.k || null : null; S.open = g && !g.grid ? id : null; S.fo = parent && parent.id !== id ? parent.id : null;
-  draw(); reveal(parent ? 'q-' + parent.id : null); $('#tabs [aria-current]')?.scrollIntoView({inline: 'center', block: 'nearest'});
+  mark(); if (!keep) S.back = null; S.tab = tab; const s = cur(), g = groupOf(s, id), parent = g?.grid && g.qs.find(x => !x.sub && (x.id === id || id.startsWith(x.id + '.')));
+  S.g = g?.k || null; S.open = g && !g.grid ? id : null; S.fo = parent && parent.id !== id ? parent.id : null; draw(1); if (parent) reveal('q-' + parent.id);
 }
 function advance(id) {
-  const s = cur(); if (!s) return draw();
-  const g = groupOf(s, id); if (!g || g.grid) return draw(); // quick rows stay put
-  if (s.id === 'hpi') {
-    const q = waiting(s), inEx = g.k === 'ex';
-    if (q.length) { if (!inEx) S.back = {from: id}; S.g = 'ex'; S.open = q[0].id; S.fo = null; return draw('open') }
-    if (inEx && S.back) { const b = S.back; S.back = null; if (b.end) return finish(); if (b.from) return advance(b.from); S.g = b.g; S.open = b.open; S.fo = null; return draw('open') }
-  }
-  const pool = s.id === 'hpi' ? g.qs : s.groups.filter(g => !g.grid).flatMap(g => g.qs), i = pool.findIndex(x => x.id === id), nx = open_(pool.slice(i + 1))[0];
-  if (nx) { S.open = nx.id; return draw('open') }
-  if (s.id === 'hpi') { const ng = s.groups.slice(s.groups.indexOf(g) + 1).find(g => open_(g.qs).length); if (ng) { enter(ng); return draw('open') } return finish() }
-  S.open = null; draw(); $('.next')?.scrollIntoView({block: 'center', behavior: calm ? 'auto' : 'smooth'});
+  const s = cur(), g = groupOf(s, id); if (!g || g.grid) return draw(); // quick rows stay put
+  const inEx = s.id === 'hpi' && g.k === 'ex', q = s.id === 'hpi' ? waiting(s) : [];
+  if (q.length) { if (!inEx) S.back = {from: id}; S.g = 'ex'; S.open = q[0].id; S.fo = null; return draw(1) }
+  if (inEx && S.back) { const b = S.back; S.back = null; if (b.end) return finish(); if (b.from) return advance(b.from); if (b.after) return leave(b.after); S.g = b.g; S.open = b.open; S.fo = null; return draw(1) }
+  const nx = open_(g.qs.slice(g.qs.findIndex(x => x.id === id) + 1))[0]; if (nx) { S.open = nx.id; return draw(1) }
+  leave(g.k);
+}
+function leave(k) { // go on to whatever follows a part
+  const s = cur(), i = s.groups.findIndex(g => g.k === k), q = s.id === 'hpi' && k !== 'ex' ? waiting(s) : [];
+  if (q.length) { S.back = {after: k}; S.g = 'ex'; S.open = q[0].id; S.fo = null; return draw(1) }
+  const ng = s.groups.slice(i + 1).find(g => open_(g.qs).length); if (ng) { enter(ng); return draw(1) }
+  finish();
 }
 const waiting = (s = cur()) => { const g = (s?.id === 'hpi' ? s : sections().find(s => s.id === 'hpi')).groups.find(g => g.k === 'ex'); return g ? open_(g.qs).filter(x => !S.sk[x.id]) : [] };
-function finish() { S.g = S.open = S.fo = S.back = null; draw(); if (live() && S.lv && !(S.audit && !S.audit.n) && (S.rounds || 0) < 6) audit(); else $('#aud')?.scrollIntoView({block: 'center', behavior: calm ? 'auto' : 'smooth'}) }
-const go = tab => { S.back = null; S.tab = tab; S.fo = null; const s = cur(); if (tab === 'hpi') enter(s.groups.find(g => open_(g.qs).length)); else S.open = s ? open_(s.groups.filter(g => !g.grid).flatMap(g => g.qs))[0]?.id || null : null; draw('top') };
+function finish() { S.g = S.open = S.fo = S.back = null; draw(1); if (S.tab === 'hpi' && live() && S.lv && !(S.audit && !S.audit.n) && (S.rounds || 0) < 6) audit() }
+const go = tab => { S.back = null; S.tab = tab; S.g = S.open = S.fo = null; const s = cur(), g = s?.groups.find(g => open_(g.qs).length); if (g) enter(g); draw(1) };
+/* The one main button */
+const nextTab = () => { const l = shown(), i = l.findIndex(s => s.id === S.tab); return l[i + 1]?.id || 'check' };
+const mainLabel = () => S.tab === 'start' ? 'Start' : S.tab === 'check' ? 'Open the write-up' : S.tab === 'write' ? 'Copy the write-up' : S.g ? 'Next' : nextTab() === 'check' ? 'Check what is missing' : 'Next: ' + low(TITLE[nextTab()]);
+let warned = '';
+function next() {
+  if (S.tab === 'start') return ACT.begin(); if (S.tab === 'check') return mark(), go('write'); if (S.tab === 'write') return ACT.copy();
+  if (!S.g) return mark(), go(nextTab());
+  if (S.open) { const id = S.open, hit = listen(wrote(id), `your note on ${list0.find(x => x.id === id)?.l || 'an earlier answer'}`); mark(); if (S.g === 'ex' && !answered(id)) S.sk[id] = 1; feed(id); advance(id); if (hit.length) told(hit); return }
+  const g = cur().groups.find(g => g.k === S.g), red = open_(g.qs).filter(x => x.flag && !x.sub).length, key = S.tab + S.g + red;
+  if (g.grid && red && warned !== key) { warned = key; const x = open_(g.qs).find(x => x.flag && !x.sub); reveal('q-' + x.id); return toast(`${red} red flag${red > 1 ? 's' : ''} not answered. Tap Next again to skip.`) }
+  mark(); if (S.fo) feed(S.fo); leave(S.g);
+}
+function back() { const p = trail.pop(); if (!p) return S.g ? ACT.parts() : go('start'); S.tab = p.tab; S.g = p.g; S.open = p.open; S.fo = null; draw(1) }
 let tt; const toast = s => { $('#toast').innerHTML = `<span>${E(s)}</span>`; clearTimeout(tt); tt = setTimeout(() => $('#toast').innerHTML = '', 4500) };
 const dialog = h => { const d = $('#dlg'); d.innerHTML = h; if (!d.open) d.showModal() };
 
@@ -349,18 +352,18 @@ async function think() {
   } catch (e) { if (stamp === S.n) { pend = [...batch, ...pend].slice(-8); trouble = oops(e); pauseTill = Date.now() + (e?.code === 'rate_limited' ? 6e4 : /not_granted|bad_key/.test(e?.code) ? 1e12 : 8e3) } }
   thinking = false; bar(); if (pend.length && !trouble) think();
 }
-function bar() { // the status line above the answer box; the only thing redrawn when an AI reply arrives
-  const b = $('#live'), n = S.tab === 'hpi' || S.x.length ? waiting().length : 0, inEx = S.tab === 'hpi' && S.g === 'ex';
-  const [k, t] = busy ? ['on', busy === 'audit' ? 'Live AI is checking the whole HPI…' : 'Live AI is thinking…'] : n && !inEx ? ['ask', `${n} live follow-up${n > 1 ? 's' : ''} to ask now`] : !live() ? ['off', !settled ? 'Connecting live AI…' : claudePage ? 'Live AI is not available here' : 'Live AI is off. Tap to connect it'] : trouble ? ['off', trouble + ' Tap to retry.'] : thinking ? ['on', 'Live AI is reading the last answer…'] : !S.lv ? ['off', 'Live AI answers only when you ask'] : n ? ['on', `Live follow-ups: ${n} left`] : ['on', S.tab === 'hpi' ? 'Live AI is on. It reads each answer' : 'Live AI is on during the HPI'];
-  b.className = k; b.textContent = t;
+function bar() { // the bottom bar; the only thing redrawn when an AI reply arrives
+  const b = $('#live'), n = S.x.length ? waiting().length : 0, inEx = S.tab === 'hpi' && S.g === 'ex', sec = !!TITLE[S.tab];
+  const [k, t] = busy ? ['on', busy === 'audit' ? 'Live AI is checking the HPI' : 'Live AI is thinking'] : !live() ? ['off', !settled ? 'Connecting live AI' : claudePage ? 'Live AI not available' : 'Live AI off'] : trouble ? ['bad', trouble + ' Tap to retry.'] : n && !inEx ? ['ask', `${n} live follow-up${n > 1 ? 's' : ''}`] : thinking ? ['on', 'Live AI is reading'] : ['on', S.lv ? 'Live AI on' : 'Live AI: only when asked'];
+  b.className = k; b.textContent = t; $('.st').hidden = !sec; $('#go').textContent = mainLabel(); $('#bk').hidden = S.tab === 'start';
 }
 async function audit() {
-  if (busy) return; busy = 'audit'; const stamp = S.n, round = (S.rounds || 0) + 1; draw(); $('#aud')?.scrollIntoView({block: 'center', behavior: calm ? 'auto' : 'smooth'});
+  if (busy) return; if (S.tab === 'hpi') S.g = S.open = null; busy = 'audit'; const stamp = S.n, round = (S.rounds || 0) + 1; draw();
   try {
     while (thinking) await new Promise(r => setTimeout(r, 150)); // let the last answer finish first
     const j = readJSON(await callAI(SYS_AUDIT, record('The student believes the HPI is finished. Review it now.'))); if (stamp !== S.n) return;
     const items = addQs(j, 'hpi', `gap check ${round}`, 1, 8); S.rounds = round; S.audit = {r: round, n: items.length, t: typeof j.summary === 'string' ? j.summary.slice(0, 400) : ''}; pend = []; trouble = ''; busy = false;
-    if (items.length && S.tab === 'hpi' && !typing()) { S.back = {end: 1}; S.g = 'ex'; S.open = items[0].id; draw('open'); toast(`Gap check ${round}: ${items.length} more to ask`) } else if (typing()) bar(); else { draw(); if (S.tab === 'hpi') $('#aud')?.scrollIntoView({block: 'center', behavior: calm ? 'auto' : 'smooth'}) }
+    if (items.length && S.tab === 'hpi' && !typing()) { S.back = {end: 1}; S.g = 'ex'; S.open = items[0].id; draw(1); toast(`${items.length} more to ask`) } else if (typing()) bar(); else draw()
   } catch (e) { busy = false; if (typing()) bar(); else draw(); toast(oops(e)) } finally { busy = false }
 }
 const typing = () => /INPUT|TEXTAREA/.test(document.activeElement?.tagName || '');
@@ -380,7 +383,7 @@ function hear(t) {
   if (live()) { if (S.tab === 'hpi' && S.lv) { pend.push({id: 'said', l: 'what the patient said', d: 0, t: `The patient said: ${t}`, rich: 1}); think(); toast('Saved. Live AI is reading it.') } else suggest(t) } else toast(hit.length ? 'Saved. Follow up on ' + hit.map(k => SYM[k][1]).slice(0, 3).join(', ') + '.' : 'Saved in the patient’s words. No built-in follow-up matched this.');
 }
 function settings() {
-  dialog(`<h2>Settings</h2><h3>After you tap a choice</h3><div class="seg">${btn('auto', 'auto', '', 'Stay, so I can write', !S.auto)}${btn('auto', 'auto', '1', 'Go to the next question', S.auto)}</div>
+  dialog(`<h2>Settings</h2><h3>Show questions in</h3><div class="seg">${btn('lang', 'lang', 'fil', 'Filipino', S.lang === 'fil')}${btn('lang', 'lang', 'en', 'English', S.lang === 'en')}</div><h3>After you tap a choice</h3><div class="seg">${btn('auto', 'auto', '', 'Stay, so I can write', !S.auto)}${btn('auto', 'auto', '1', 'Go to the next question', S.auto)}</div>
   <h3>Live AI follow-ups</h3>${live() ? `<div class="seg">${btn('lvmode', 'lv', '1', 'Automatic in the HPI', S.lv)}${btn('lvmode', 'lv', '', 'Only when I ask', !S.lv)}</div><p style="margin-top:10px">Automatic reads each answer, adds follow-ups, then checks the whole HPI until it finds nothing more to ask.</p>` : ''}${ai ? '<p>Connected through your Claude account. It uses your Claude plan. Age, sex and answers are sent, but not the Identity section, so leave names out.</p>' : claudePage ? '<p>Live AI is not available in this view. Open this page in Claude while signed in, and allow it when asked.</p>' : `<p>The built-in questions work without this. With an Anthropic API key, Claude reads each HPI answer and adds follow-up questions. Anthropic bills your key for each request.</p><p>Your key is kept only on this device and is sent only to Anthropic. Age, sex and answers are sent with each request. The Identity section is not, but anything you type elsewhere is, so leave names out.</p><label for="key"><b>Anthropic API key</b></label><input id="key" type="password" autocomplete="off" value="${aiKey ? '••••••••••••' : ''}" placeholder="Paste your key"><div class="act"><button class="b main" data-act="savekey">Save key</button>${aiKey ? '<button class="b" data-act="dropkey">Remove key</button>' : ''}</div>`}
   <h3>This patient</h3><p>Everything you typed is stored on this device until you clear it.</p><div class="act"><button class="b bad" data-act="new">Clear and start a new patient</button><button class="b" data-act="close">Close</button></div>
   <h3>About</h3><p>A study aid for history-taking. It does not diagnose. Danger signs for headache follow the SNNOOP10 list, dengue warning signs follow the CDC, and TB screening follows DOH Administrative Order 2020-0056. The rest is general clinical knowledge, so check it with your preceptor.</p>`);
@@ -388,38 +391,39 @@ function settings() {
 
 /* ---------- events ---------- */
 const setA = (id, o) => { S.a[id] = {...S.a[id], u: undefined, ...o} };
-const pick = (id, v) => { const same = String(S.a[id]?.v) === String(v); setA(id, {v: same && !S.auto ? undefined : v}); const g = groupOf(cur(), id); if (S.auto && g && !g.grid) advance(id); else draw() };
+const pick = (id, v) => { const same = String(S.a[id]?.v) === String(v); setA(id, {v: same && !S.auto ? undefined : v}); const g = groupOf(cur(), id); if (S.auto && g && !g.grid && !same) next(); else draw() };
 const wrote = id => { const a = S.a[id]; return [a?.c, typeof a?.v === 'string' && !['yes', 'no', 'unsure'].includes(a.v) && list0.find(x => x.id === id)?.ty === 'text' ? a.v : ''].filter(Boolean).join(' ') };
 const ACT = {
-  tab: b => b.dataset.v === 'start' ? (S.tab = 'start', draw('top')) : go(b.dataset.v),
-  part: b => { const k = b.dataset.v, s = cur(); S.back = null; if (S.g === k) { S.g = S.back = S.open = S.fo = null; return draw() } enter(s.groups.find(g => g.k === k)); draw(); reveal('p-' + k) },
-  begin: () => { if (!S.cc.length) { $('#cc').focus(); $('#cchint').textContent = 'Type or choose a chief complaint first.'; return } go(S.only || answered('p.init') ? 'hpi' : 'ident') },
+  tab: b => { mark(); go(b.dataset.v) },
+  parts: () => { mark(); S.g = S.open = S.fo = S.back = null; draw(1) },
+  part: b => { mark(); S.back = null; const g = cur().groups.find(g => g.k === b.dataset.v); enter(g); draw(1) },
+  next, back, note: () => { dialog('<h2>Something else they said</h2><textarea id="nt" rows="4" aria-label="What the patient said" placeholder="No names"></textarea><div class="act"><button class="b main" data-act="savenote">Save</button><button class="b" data-act="close">Cancel</button></div>'); $('#nt').focus() },
+  savenote: () => { const t = $('#nt').value.trim(); $('#dlg').close(); if (t) hear(t.slice(0, 600)) },
+  begin: () => { if (!S.cc.length) { $('#cc').focus(); $('#cchint').textContent = 'Enter the chief complaint first.'; return } mark(); go(S.only || answered('p.init') ? 'hpi' : 'ident') },
   cover: b => { S.only = !!b.dataset.v; draw() },
   more: () => { S.more = true; draw() },
   cc: b => { const k = b.dataset.v, on = S.cc.includes(k), typed = S.ccText && !Object.values(MOD).some(m => S.ccText.includes(m.n)); S.cc = on ? S.cc.filter(x => x !== k) : [...S.cc.filter(x => x !== 'g'), k]; if (!typed || !match(S.ccText).length) S.ccText = S.cc.map(k => MOD[k].n).join(' and '); $('#cc').value = S.ccText; save(); hint() },
   set: b => { S[b.dataset.id] = S[b.dataset.id] === b.dataset.v && b.dataset.id === 'sex' ? '' : b.dataset.v; b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', S[b.dataset.id] === x.dataset.v)); save() },
-  open: b => { S.open = b.dataset.id; draw('open') }, jump: b => goTo(b.dataset.v, b.dataset.id),
+  open: b => { mark(); S.open = b.dataset.id; draw(1) }, jump: b => goTo(b.dataset.v, b.dataset.id),
   yn: b => pick(b.dataset.id, b.dataset.v), one: b => pick(b.dataset.id, b.dataset.v),
   g: b => { const id = b.dataset.id, v = b.dataset.v; if (S.a[id]?.v === v) setA(id, {v: undefined}); else setA(id, {v}); S.fo = S.a[id].v === 'yes' ? id : S.fo === id ? null : S.fo; draw(); document.querySelector(`[data-act=g][data-id="${CSS.escape(id)}"][data-v="${v}"]`)?.focus({preventScroll: true}) },
   wr: b => { const id = b.dataset.id; S.fo = S.fo === id ? null : id; draw(); if (S.fo && fine) document.querySelector(`#q-${CSS.escape(id)} textarea`)?.focus({preventScroll: true}) },
   fold: b => { const id = b.dataset.id, hit = listen(wrote(id), `your note on ${SYM[id.slice(2)]?.[1] || 'an earlier answer'}`); feed(id); S.fo = null; draw(); reveal('q-' + id); if (hit.length) told(hit) },
   mod: b => { const id = b.dataset.id, v = {...(S.a[id]?.v || {})}, f = b.dataset.f; if (v[f] === b.dataset.v) delete v[f]; else v[f] = b.dataset.v; setA(id, {v}); b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', v[f] === x.dataset.v)); save() },
   many: b => { const id = b.dataset.id, v = b.dataset.v; let l = S.a[id]?.v || []; l = l.includes(v) ? l.filter(x => x !== v) : none(v) ? [v] : [...l.filter(x => !none(x)), v]; setA(id, {v: l.length ? l : undefined}); b.closest('.chips').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', l.includes(x.dataset.v))); save() },
-  ago: b => { const id = b.dataset.id, n = parseFloat($(`[data-in=n][data-id="${CSS.escape(id)}"]`).value); if (!(n > 0)) { toast('Type how many first, then tap the unit. You can also just write the date in the box.'); return } setA(id, {v: [n, b.dataset.v], n}); const g = groupOf(cur(), id); if (S.auto && !g.grid) advance(id); else draw() },
-  done: b => { const id = b.dataset.id, hit = listen(wrote(id), `your note on ${list0.find(x => x.id === id)?.l || 'an earlier answer'}`); feed(id); advance(id); if (hit.length) told(hit) },
-  unsure: b => { S.a[b.dataset.id] = {c: S.a[b.dataset.id]?.c, u: 1}; advance(b.dataset.id) },
-  skip: b => { const id = b.dataset.id; if (S.tab === 'hpi' && S.g === 'ex') S.sk[id] = 1; advance(id) }, clear: b => { delete S.a[b.dataset.id]; draw() },
+  ago: b => { const id = b.dataset.id, n = parseFloat($(`[data-in=n][data-id="${CSS.escape(id)}"]`).value); if (!(n > 0)) { toast('Type how many first, then tap the unit. You can also just write the date in the box.'); return } setA(id, {v: [n, b.dataset.v], n}); const g = groupOf(cur(), id); if (S.auto && !g.grid) next(); else draw() },
+  unsure: b => { const id = b.dataset.id, was = S.a[id]?.u; S.a[id] = was ? {c: S.a[id].c} : {c: S.a[id]?.c, u: 1}; draw() },
   aiq: b => { const x = list0.find(x => x.id === b.dataset.id); if (!known(x.id)) return toast('Write or choose an answer first.'); suggest(`${x.l}: ${val(x)}`) },
   addrow: b => { const id = b.dataset.id, x = list0.find(x => x.id === id), v = S.a[id]?.v?.length ? S.a[id].v : [x.o.map(() => '')]; setA(id, {v: [...v, x.o.map(() => '')]}); draw() },
   delrow: b => { const id = b.dataset.id; setA(id, {v: S.a[id].v.filter((_, i) => i !== +b.dataset.v)}); draw() },
-  nonerow: b => { setA(b.dataset.id, {v: []}); advance(b.dataset.id) },
-  restno: b => { cur().groups.find(g => g.k === b.dataset.id).qs.filter(x => !x.sub && !x.flag && !answered(x.id)).forEach(x => setA(x.id, {v: 'no'})); draw() },
-  lang: () => { S.lang = S.lang === 'fil' ? 'en' : 'fil'; draw() }, auto: b => { S.auto = !!b.dataset.v; save(); settings() },
+  nonerow: b => { setA(b.dataset.id, {v: []}); if (S.open === b.dataset.id) next(); else draw() },
+  restno: () => { cur().groups.find(g => g.k === S.g).qs.filter(x => !x.sub && !x.flag && !answered(x.id)).forEach(x => setA(x.id, {v: 'no'})); draw() },
+  lang: b => { S.lang = b.dataset.v; draw(); settings() }, auto: b => { S.auto = !!b.dataset.v; save(); settings() },
   lvmode: b => { S.lv = !!b.dataset.v; save(); settings(); bar() }, audit: () => audit(),
-  live: () => { const q = waiting(); if (q.length && !(S.tab === 'hpi' && S.g === 'ex')) { S.back = S.tab === 'hpi' ? {g: S.g, open: S.open} : null; return goTo('hpi', q[0].id, 1) } if (trouble) { pauseTill = 0; trouble = ''; return pend.length ? think() : bar() } settings() },
+  live: () => { const q = waiting(); if (q.length && !(S.tab === 'hpi' && S.g === 'ex')) { S.back = S.tab === 'hpi' && S.g ? {g: S.g, open: S.open} : null; return goTo('hpi', q[0].id, 1) } if (trouble) { pauseTill = 0; trouble = ''; return pend.length ? think() : bar() } settings() },
   menu: settings, close: () => $('#dlg').close(), suggest: () => suggest(''),
   new: () => dialog('<h2>Clear this patient?</h2><p>All answers and the write-up will be deleted from this device. This cannot be undone. Copy the write-up first if you need it.</p><div class="act"><button class="b bad" data-act="wipe">Clear and start new</button><button class="b" data-act="close">Keep this patient</button></div>'),
-  wipe: () => { pend = []; trouble = ''; S = Object.assign(blank(), {lang: S.lang, auto: S.auto, lv: S.lv, only: S.only, n: S.n + 1}); $('#dlg').close(); draw('top') },
+  wipe: () => { pend = []; trouble = ''; S = Object.assign(blank(), {lang: S.lang, auto: S.auto, lv: S.lv, only: S.only, n: S.n + 1}); $('#dlg').close(); trail = []; draw(1) },
   savekey: () => { const k = $('#key').value.trim(); if (!k || k.startsWith('•')) return; aiKey = k; pauseTill = 0; trouble = ''; try { localStorage.setItem(AIKEY, JSON.stringify(k)) } catch {} $('#dlg').close(); draw(); toast('Live AI is on') },
   dropkey: () => { aiKey = ''; try { localStorage.removeItem(AIKEY) } catch {} $('#dlg').close(); draw(); toast('Key removed') },
   copy: async () => { const W = writeup(), h = docHTML(W), t = docText(W); try { await navigator.clipboard.write([new ClipboardItem({'text/html': new Blob([h], {type: 'text/html'}), 'text/plain': new Blob([t], {type: 'text/plain'})})]); toast('Write-up copied') } catch { try { await navigator.clipboard.writeText(t); toast('Write-up copied') } catch { toast('Copy was blocked. Select the text and copy it.') } } }
@@ -436,17 +440,16 @@ document.addEventListener('input', e => {
   else setA(id, {[t.dataset.in]: t.value});
   save();
 });
-document.addEventListener('change', e => { const d = e.target.dataset.in && $('#side .doc'); if (d) d.innerHTML = docHTML(writeup()) });
-$('#said').addEventListener('submit', e => { e.preventDefault(); const t = $('#saidin').value.trim(); if (!t) return; $('#saidin').value = ''; $('#saidin').blur(); hear(t.slice(0, 600)) });
 document.addEventListener('keydown', e => {
   if (e.target.id === 'cc' && e.key === 'Enter') return e.target.blur();
   if ($('#dlg').open || e.altKey) return;
   const typing = /INPUT|TEXTAREA/.test(e.target.tagName);
-  if (e.key === 'Enter' && $('#open') && (e.ctrlKey || e.metaKey || (e.target.tagName === 'INPUT' && e.target.dataset.in) || (!typing && !/BUTTON|A|SUMMARY/.test(e.target.tagName)))) { e.preventDefault(); return $('#open .go').click() }
+  if (e.key === 'Enter' && $('#open') && (e.ctrlKey || e.metaKey || (e.target.tagName === 'INPUT' && e.target.dataset.in) || (!typing && !/BUTTON|A|SUMMARY/.test(e.target.tagName)))) { e.preventDefault(); return next() }
   if (typing || e.ctrlKey || e.metaKey) return;
-  const v = {y: 'yes', n: 'no', u: 'unsure'}[e.key.toLowerCase()], b = v && $(`#open [data-act=yn][data-v=${v}]`); if (b) { b.click(); $('#open h3')?.focus({preventScroll: true}) }
+  const v = {y: 'yes', n: 'no', u: 'unsure'}[e.key.toLowerCase()], b = v && $(`#open [data-act=yn][data-v=${v}]`); if (b) { b.click(); $('#open h2')?.focus({preventScroll: true}) }
 });
-const start = d => { if (d?.a) S = migrate(Object.assign(blank(), d)); draw(); if (S.tab !== 'start') reveal() };
+const start = d => { if (d?.a) S = migrate(Object.assign(blank(), d)); if (S.g && !cur()?.groups.some(g => g.k === S.g)) S.g = S.open = null; draw() };
+const vv = window.visualViewport, kb = () => document.documentElement.style.setProperty('--kb', Math.max(0, innerHeight - vv.height - vv.offsetTop) + 'px'); vv?.addEventListener('resize', kb); vv?.addEventListener('scroll', kb); // keeps Next above the phone keyboard
 const hot = window.claude?.hot; hot?.snapshot?.(() => S);
 if (hot?.ready) hot.ready(start); else start(hot?.data);
 window.claude?.use?.('sample').then(s => { settled = true; if (s) { ai = s; if (S.tab !== 'start' && !typing()) return draw() } bar() }).catch(() => { settled = true; bar() });
