@@ -2,7 +2,7 @@
 {
 const $ = s => document.querySelector(s), E = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const KEY = 'history-guide-1', AIKEY = 'history-guide-ai';
-const blank = () => ({cc: [], ccText: '', age: '', sex: '', set: 'admission', a: {}, x: [], said: [], tab: 'start', open: null, g: null, fo: null, lang: 'fil', auto: false, lv: true, back: null, sk: {}, audit: null, n: 0});
+const blank = () => ({cc: [], ccText: '', age: '', sex: '', set: 'admission', a: {}, x: [], said: [], tab: 'start', open: null, g: null, fo: null, lang: 'fil', auto: false, lv: true, only: false, back: null, sk: {}, audit: null, n: 0});
 const load = k => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } };
 const migrate = s => { for (const a of Object.values(s.a || {})) if (a.o) { a.c = [a.o, a.c].filter(Boolean).join('. '); delete a.o } return s }; // answers saved by the first version
 let S = migrate(Object.assign(blank(), load(KEY))), ai = null, aiKey = load(AIKEY) || '', busy = false, claudePage = !!window.claude?.use, settled = !claudePage;
@@ -43,7 +43,7 @@ const DEP = {'x.smoke': ['x.sticks', 'x.smyrs', 'x.smquit'], 'x.alcohol': ['x.al
 
 function hpiGroups() {
   const many = S.cc.length > 1, G = [{k: 'ex', t: 'Live follow-ups', qs: extras('hpi')},
-    {k: 'open', t: 'The patient’s own story', qs: [q('h.open', 'patient’s own account', 'Ano po ang nangyari? Pakikwento po mula sa simula.', 'What happened? Please tell me from the beginning.', 'text', null, {flag: 1, why: 'Let the patient talk for a minute or two without interrupting. Write their exact words.'}), q('h.other', 'other problems mentioned', 'Bukod po riyan, ano pa ang nararamdaman ninyo? May iba pa po ba?', 'Besides that, what else do you feel? Anything else?', 'text', null, {why: 'Keep asking “anything else?” until the answer is no.'})]}];
+    {k: 'open', t: 'The patient’s own story', say: S.only ? 'Magandang araw po. Ako po si ___, medical student. Maaari ko po ba kayong makausap tungkol sa nararamdaman ninyo?' : '', qs: [q('h.open', 'patient’s own account', 'Ano po ang nangyari? Pakikwento po mula sa simula.', 'What happened? Please tell me from the beginning.', 'text', null, {flag: 1, why: 'Let the patient talk for a minute or two without interrupting. Write their exact words.'}), q('h.other', 'other problems mentioned', 'Bukod po riyan, ano pa ang nararamdaman ninyo? May iba pa po ba?', 'Besides that, what else do you feel? Anything else?', 'text', null, {why: 'Keep asking “anything else?” until the answer is no.'})]}];
   for (const k of S.cc) PARTS(M(k), s => k + '.' + s, c).forEach(([t, qs], i) => G.push({k: k + i, t: many ? `${cap(M(k).n)}: ${t[0].toLowerCase() + t.slice(1)}` : t, qs}));
   G.push({k: 'course', t: 'From the first day until now', qs: COURSE(adm())}, {k: 'treat', t: 'Treatment, tests and past episodes', qs: TREAT(adm())});
   const ask = new Map(); for (const k of S.cc) for (const [s, why, fl] of M(k).ask) { const o = ask.get(s); if (!o || (fl && !o[1])) ask.set(s, [why, fl]) }
@@ -77,6 +77,7 @@ function sections() {
   add('soc', 'Social', 'Personal and social history', [ex('soc'), {t: '', qs: SOCIAL(c)}, {t: 'Private questions', say: 'Medyo pribado po ang mga susunod na tanong, pero makakatulong ito sa inyong gamutan. Okay lang po ba? Maaari po bang lumabas muna ang kasama ninyo?', qs: PRIVATE(c)}]);
   return out;
 }
+const shown = () => sections().filter(s => !S.only || s.id === 'hpi'); // HPI-only mode hides the other sections, but keeps their answers
 const flat = s => s.groups.flatMap(g => g.qs);
 const open_ = l => l.filter(x => !answered(x.id));
 const left = s => open_(flat(s)).length;
@@ -156,8 +157,8 @@ function writeup() {
   sec('Family history', [both(by('fam').groups.find(g => g.grid).qs, 'Present in the family', 'No family history of'), lines(flat(by('fam')))]);
   const so = flat(by('soc')).filter(x => !['x.sticks', 'x.smyrs', 'x.smquit', 'x.smoke'].includes(x.id)), st = c.num('x.sticks'), sy = c.num('x.smyrs');
   sec('Personal and social history', [known('x.smoke') && line('Smoking', [cap(({Never: 'never smoker', Former: 'former smoker', Current: 'current smoker'})[v('x.smoke')] || low(v('x.smoke') || 'see note')) + paren('x.smoke'), st && `${st} sticks per day${paren('x.sticks')}`, sy && `${sy} years${paren('x.smyrs')}`, st && sy && `${+(st / 20 * sy).toFixed(1)} pack-years`, known('x.smquit') && 'stopped: ' + val({id: 'x.smquit', ty: 'text'})].filter(Boolean).join(', ')), lines(so), one(so)]);
-  sec('Review of systems', SYSTEMS.map(([k, t]) => { const ks = Object.keys(SYM).filter(s => SYM[s][0] === k && fits(s)), y = ks.filter(s => c.y('s.' + s)), n = ks.filter(s => v('s.' + s) === 'no'), inH = s => H.some(x => x.id === 's.' + s); return y.length + n.length ? `**${t}:** ${[...y.map(s => '(+) ' + (selfYes('s.' + s) || inH(s) ? SYM[s][1] + ', see HPI' : pos(symQ(s)))), ...n.map(s => '(−) ' + SYM[s][1])].join(', ')}.` : '' }));
-  const uns = [...ALLQ.values()].filter(x => S.a[x.id]?.u || v(x.id) === 'unsure');
+  if (!S.only) sec('Review of systems', SYSTEMS.map(([k, t]) => { const ks = Object.keys(SYM).filter(s => SYM[s][0] === k && fits(s)), y = ks.filter(s => c.y('s.' + s)), n = ks.filter(s => v('s.' + s) === 'no'), inH = s => H.some(x => x.id === 's.' + s); return y.length + n.length ? `**${t}:** ${[...y.map(s => '(+) ' + (selfYes('s.' + s) || inH(s) ? SYM[s][1] + ', see HPI' : pos(symQ(s)))), ...n.map(s => '(−) ' + SYM[s][1])].join(', ')}.` : '' }));
+  const uns = [...ALLQ.values()].filter(x => (!S.only || H.some(h => h.id === x.id)) && (S.a[x.id]?.u || v(x.id) === 'unsure'));
   sec('Unverified', [uns.length && `The patient was unsure about: ${dot(uns.map(x => (x.sub ? x.sub + ', ' : '') + x.l + paren(x.id)).join('; '))}`]);
   return W;
 }
@@ -212,9 +213,9 @@ const TOP = ['chest', 'dysp', 'cough', 'fever', 'abd', 'head', 'diar', 'weak', '
 function drawStart() {
   const seg = (k, o) => `<div class="seg">${o.map(([v, l]) => btn('set', k, v, l, S[k] === v)).join('')}</div>`, any = Object.keys(S.a).length;
   return `<section class="hero"><h1>What brought the patient in?</h1><p class="fl">“Ano po ang dahilan ng pagpunta ninyo sa ospital?”</p><label class="vh" for="cc">Chief complaint</label><input id="cc" value="${E(S.ccText)}" autocomplete="off" placeholder="Type it in English or Filipino" enterkeyhint="done"><p id="cchint" role="status"></p><div class="chips">${Object.keys(MOD).sort((a, b) => (TOP.indexOf(a) + 1 || 99) - (TOP.indexOf(b) + 1 || 99)).filter(k => S.more || TOP.includes(k) || S.cc.includes(k)).map(k => btn('cc', k, k, E(MOD[k].t), S.cc.includes(k))).join('')}${S.more ? '' : `<button type="button" class="mr" data-act="more">Show all ${Object.keys(MOD).length}</button>`}</div></section>
-  <div class="setup"><div class="two"><div><label class="l" for="age">Age</label><input id="age" inputmode="numeric" value="${E(S.age)}" placeholder="Years"></div><div><span class="l">Sex</span>${seg('sex', [['Female', 'Female'], ['Male', 'Male']])}</div><div><span class="l">Where you are</span>${seg('set', [['admission', 'Ward or ER'], ['consult', 'Clinic']])}</div></div>
-  <button type="button" class="big" data-act="begin">${any ? 'Continue the interview' : 'Start the interview'}</button>${any || S.ccText ? '<button type="button" class="big alt2" data-act="new">New patient</button>' : ''}
-  <p class="note">Answers stay on this device. Use initials, never full names. This is a study aid: it does not diagnose, so check findings with your resident or preceptor.</p></div>`;
+  <div class="setup"><div><span class="l">What to cover</span><div class="seg">${btn('cover', 'only', '', 'Full history', !S.only)}${btn('cover', 'only', '1', 'HPI only', S.only)}</div></div><div class="two"><div><label class="l" for="age">Age</label><input id="age" inputmode="numeric" value="${E(S.age)}" placeholder="Years"></div><div><span class="l">Sex</span>${seg('sex', [['Female', 'Female'], ['Male', 'Male']])}</div><div><span class="l">Where you are</span>${seg('set', [['admission', 'Ward or ER'], ['consult', 'Clinic']])}</div></div>
+  <button type="button" class="big" data-act="begin">${any ? 'Continue the interview' : S.only ? 'Start the HPI' : 'Start the interview'}</button>${any || S.ccText ? '<button type="button" class="big alt2" data-act="new">New patient</button>' : ''}
+  <p class="note">Answers are saved on this device. When live AI is on, age, sex and answers are also sent to the AI. Use initials, never full names. This is a study aid: it does not diagnose, so check findings with your resident or preceptor.</p></div>`;
 }
 function drawCheck(secs) {
   const seen = new Set(), it = secs.flatMap(s => s.groups.flatMap(g => g.qs.map(x => ({s, g, x})))).filter(({x}) => !answered(x.id) && !seen.has(x.id) && seen.add(x.id));
@@ -234,7 +235,7 @@ const cur = () => sections().find(s => s.id === S.tab), groupOf = (s, id) => s?.
 const enter = g => { S.g = g?.k || null; S.fo = null; S.open = g && !g.grid ? open_(g.qs)[0]?.id || null : null };
 function draw(scroll) {
   save();
-  const secs = sections(), work = S.tab !== 'start'; if (work && !['check', 'write'].includes(S.tab) && !secs.some(s => s.id === S.tab)) S.tab = 'hpi';
+  const secs = shown(), work = S.tab !== 'start'; if (work && !['check', 'write'].includes(S.tab) && !secs.some(s => s.id === S.tab)) S.tab = 'hpi';
   document.body.classList.toggle('work', work);
   $('#whotext').textContent = [[S.age, S.sex && S.sex[0]].filter(Boolean).join(' '), S.ccText].filter(Boolean).join(', ') || 'New patient';
   $('#lang').textContent = S.lang === 'fil' ? 'Filipino' : 'English';
@@ -311,7 +312,7 @@ const SYS_AUDIT = `You are a strict internal medicine preceptor reviewing a stud
 Treat "patient unsure" as answered unless a relative, a document or a simpler question could settle it. Give up to 8 questions, most important first. Give an empty list when an experienced consultant would have nothing important left to ask. ${RULES} Format: ${SHAPE},"summary":"one plain sentence for the student on what is still weak, or that the history is complete"}`;
 function record(tail) {
   const seen = new Set(), done = [], skipped = [], queue = [];
-  for (const x of sections().filter(s => s.id !== 'ident').flatMap(flat)) { if (seen.has(x.id)) continue; seen.add(x.id); if (answered(x.id)) done.push(`- ${x.sub ? x.sub + ', ' : ''}${x.l}: ${val(x)}`); else if (S.sk[x.id]) skipped.push(x.l); else if (!x.sub) queue.push(x.l) }
+  for (const x of shown().filter(s => s.id !== 'ident').flatMap(flat)) { if (seen.has(x.id)) continue; seen.add(x.id); if (answered(x.id)) done.push(`- ${x.sub ? x.sub + ', ' : ''}${x.l}: ${val(x)}`); else if (S.sk[x.id]) skipped.push(x.l); else if (!x.sub) queue.push(x.l) }
   return `Patient: ${S.age || 'age unknown'}, ${S.sex || 'sex unknown'}, seen in ${S.set === 'consult' ? 'clinic' : 'the ward or ER'}\nChief complaint: ${S.ccText || S.cc.map(k => M(k).n).join(', ')}\nAnswered:\n${done.join('\n') || '- nothing yet'}\n${S.said.length ? `Also said by the patient:\n${S.said.map(t => '- ' + t).join('\n')}\n` : ''}Already queued, the student will ask these: ${queue.join(', ') || 'none'}\n${skipped.length ? `The student chose to skip: ${skipped.join(', ')}\n` : ''}${tail}`;
 }
 async function callAI(sys, text) {
@@ -392,7 +393,8 @@ const wrote = id => { const a = S.a[id]; return [a?.c, typeof a?.v === 'string' 
 const ACT = {
   tab: b => b.dataset.v === 'start' ? (S.tab = 'start', draw('top')) : go(b.dataset.v),
   part: b => { const k = b.dataset.v, s = cur(); S.back = null; if (S.g === k) { S.g = S.back = S.open = S.fo = null; return draw() } enter(s.groups.find(g => g.k === k)); draw(); reveal('p-' + k) },
-  begin: () => { if (!S.cc.length) { $('#cc').focus(); $('#cchint').textContent = 'Type or choose a chief complaint first.'; return } go(answered('p.init') ? 'hpi' : 'ident') },
+  begin: () => { if (!S.cc.length) { $('#cc').focus(); $('#cchint').textContent = 'Type or choose a chief complaint first.'; return } go(S.only || answered('p.init') ? 'hpi' : 'ident') },
+  cover: b => { S.only = !!b.dataset.v; draw() },
   more: () => { S.more = true; draw() },
   cc: b => { const k = b.dataset.v, on = S.cc.includes(k), typed = S.ccText && !Object.values(MOD).some(m => S.ccText.includes(m.n)); S.cc = on ? S.cc.filter(x => x !== k) : [...S.cc.filter(x => x !== 'g'), k]; if (!typed || !match(S.ccText).length) S.ccText = S.cc.map(k => MOD[k].n).join(' and '); $('#cc').value = S.ccText; save(); hint() },
   set: b => { S[b.dataset.id] = S[b.dataset.id] === b.dataset.v && b.dataset.id === 'sex' ? '' : b.dataset.v; b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', S[b.dataset.id] === x.dataset.v)); save() },
@@ -417,7 +419,7 @@ const ACT = {
   live: () => { const q = waiting(); if (q.length && !(S.tab === 'hpi' && S.g === 'ex')) { S.back = S.tab === 'hpi' ? {g: S.g, open: S.open} : null; return goTo('hpi', q[0].id, 1) } if (trouble) { pauseTill = 0; trouble = ''; return pend.length ? think() : bar() } settings() },
   menu: settings, close: () => $('#dlg').close(), suggest: () => suggest(''),
   new: () => dialog('<h2>Clear this patient?</h2><p>All answers and the write-up will be deleted from this device. This cannot be undone. Copy the write-up first if you need it.</p><div class="act"><button class="b bad" data-act="wipe">Clear and start new</button><button class="b" data-act="close">Keep this patient</button></div>'),
-  wipe: () => { pend = []; trouble = ''; S = Object.assign(blank(), {lang: S.lang, auto: S.auto, lv: S.lv, n: S.n + 1}); $('#dlg').close(); draw('top') },
+  wipe: () => { pend = []; trouble = ''; S = Object.assign(blank(), {lang: S.lang, auto: S.auto, lv: S.lv, only: S.only, n: S.n + 1}); $('#dlg').close(); draw('top') },
   savekey: () => { const k = $('#key').value.trim(); if (!k || k.startsWith('•')) return; aiKey = k; pauseTill = 0; trouble = ''; try { localStorage.setItem(AIKEY, JSON.stringify(k)) } catch {} $('#dlg').close(); draw(); toast('Live AI is on') },
   dropkey: () => { aiKey = ''; try { localStorage.removeItem(AIKEY) } catch {} $('#dlg').close(); draw(); toast('Key removed') },
   copy: async () => { const W = writeup(), h = docHTML(W), t = docText(W); try { await navigator.clipboard.write([new ClipboardItem({'text/html': new Blob([h], {type: 'text/html'}), 'text/plain': new Blob([t], {type: 'text/plain'})})]); toast('Write-up copied') } catch { try { await navigator.clipboard.writeText(t); toast('Write-up copied') } catch { toast('Copy was blocked. Select the text and copy it.') } } }
