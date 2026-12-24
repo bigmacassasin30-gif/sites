@@ -1,5 +1,5 @@
 // Offline copy. Uses the newest version when there is a connection.
-const NAME = 'history-1', FILES = ['./', 'style.css', 'data.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'fonts/atkinson.woff2'];
+const NAME = 'history-2', FILES = ['./', 'style.css', 'data.js', 'complaints-1.js', 'complaints-2.js', 'hpi.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'fonts/atkinson.woff2'];
 addEventListener('install', e => { skipWaiting(); e.waitUntil(caches.open(NAME).then(c => c.addAll(FILES))) });
 addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('history-') && n !== NAME).map(n => caches.delete(n)))).then(() => clients.claim())));
 addEventListener('fetch', e => {

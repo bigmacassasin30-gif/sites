@@ -72,6 +72,8 @@ textarea.s{min-height:50px;height:50px}
 .scale+div{display:flex;justify-content:space-between;font-size:14px}
 .go{background:var(--act);color:var(--actink);min-height:50px;font-size:18px}
 .unit{display:grid;grid-template-columns:110px minmax(0,1fr);gap:8px;align-items:center}
+.ago .chips{display:grid;grid-template-columns:repeat(3,1fr)}
+@media(max-width:759px){.unit.ago{grid-template-columns:1fr}}
 .foot{display:flex;flex-wrap:wrap;gap:2px 18px}
 .foot button{min-height:44px;font-size:15px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
 .tr{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px;border-radius:10px;background:light-dark(#ffffff26,#ffffff14)}
@@ -84,7 +86,7 @@ textarea.s{min-height:50px;height:50px}
 .q p{line-height:1.3}
 .q .lab{font-size:14px;color:var(--soft)}
 .q .lab .tag{font-size:13px;padding:0 6px}
-.t3{display:flex;gap:5px}
+.t3{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;grid-column:1/-1}.q>div:first-child{grid-column:1/-1}
 .t3 button{min-width:46px;min-height:46px;border-radius:9px;background:var(--fill);font-weight:700;text-align:center;font-size:16px}
 .t3 [aria-pressed=true]{background:var(--pen);color:#fff}
 .in{grid-column:1/-1;background:var(--pen);color:#fff;border-radius:12px;padding:12px 14px;margin:2px 0 6px}
@@ -95,6 +97,41 @@ textarea.s{min-height:50px;height:50px}
 .next{display:grid;gap:10px;margin:28px 16px 0}
 .next button,.big{min-height:56px;border-radius:12px;background:var(--pen);color:#fff;font-weight:700;font-size:19px;padding:0 20px;text-align:center}
 .next .alt2,.big.alt2{background:var(--fill);color:var(--ink)}
+
+/* every question can be written on */
+.wb{display:block;margin-top:14px;font-size:15px;font-weight:700}
+.wb span{display:block;margin-bottom:5px}
+.wb textarea{font-weight:400;min-height:64px}
+.card>.go{width:100%;margin-top:12px}
+.in .f{border-top:1px solid #ffffff4d;margin-top:14px;padding-top:12px}
+.in .ctl{margin-top:9px}
+.in .chips button{min-height:44px;padding:5px 12px}
+.in>.go{width:100%;margin-top:14px}
+.in .wb{margin-top:0}
+.t3 .wr{font-size:15px;font-weight:600;padding:0 11px;background:none;border:1.5px solid var(--line)}
+.t3 .wr[aria-expanded=true]{border-color:var(--write)}
+.sum{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;color:var(--write);min-height:40px;overflow-wrap:anywhere}
+.mods>div{padding:9px 0;border-top:1px solid #ffffff4d}
+.mods p{font-weight:700;line-height:1.25;margin-bottom:6px}
+.mods small{display:block;font-weight:400;font-size:14px;color:#dfe5ff}
+.mods>div>div{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+.mods button{min-height:44px;border-radius:9px;background:#fff;color:#141c46;font-weight:700;text-align:center;font-size:16px}
+.mods [aria-pressed=true]{background:var(--act);box-shadow:inset 0 0 0 3px #141c46}
+.tr .w{grid-column:1/-1}.tr textarea{min-height:60px;font-weight:400}
+
+/* parts of the HPI */
+.parts{margin-top:18px;border-bottom:1px solid var(--line)}
+.gh{display:flex;align-items:center;gap:8px;width:100%;min-height:58px;padding:9px 16px;border-top:1px solid var(--line);font-weight:700;font-size:18px;line-height:1.2}
+.gh>span:first-child{flex:1}
+.gh .tag{align-self:center}
+.gh i{font-style:normal;font-size:14px;min-width:30px;padding:2px 7px;text-align:center;border-radius:9px;background:var(--fill);flex:none}
+.gh i.ok{background:var(--pen);color:#fff}
+.part.on>.gh{background:var(--fill);font-size:20px}
+.part.on>.gh i{background:var(--paper)}
+.part.on>.say{margin:0;padding:12px 16px;border-top:1px solid var(--line)}
+.np{display:block;width:calc(100% - 32px);margin:18px 16px 22px;min-height:54px;border-radius:12px;background:var(--pen);color:#fff;font-weight:700;font-size:18px;text-align:center;padding:6px 16px}
+#cchint{margin-top:10px;font-weight:600}
+.hero .mr{background:none;color:#fff;box-shadow:inset 0 0 0 2px #fff}
 
 /* start */
 .hero{background:var(--pen);color:#fff;padding:26px 16px 24px}
@@ -142,13 +179,17 @@ dialog a{color:var(--write)}
 
 @media(min-width:760px){
   .two{grid-template-columns:auto auto 1fr;align-items:start}
-  .g>h2,.row,.q,.card,.miss h2,.miss>p{padding-left:24px;padding-right:24px}
+  .g>h2,.gh,.row,.q,.card,.miss h2,.miss>p{padding-left:24px;padding-right:24px}
   .row.sub{padding-left:44px}.sec,.setup,.doc{padding-left:24px;padding-right:24px}
   .g>.say,.rest,.next{margin-left:24px;margin-right:24px}
   .hero{padding:44px 24px 36px}
   .card{padding-top:28px;padding-bottom:20px}
   .card h3{font-size:36px}
   .tr{grid-template-columns:repeat(3,1fr)}
+  .t3{display:flex;grid-column:auto}.q>div:first-child{grid-column:auto}
+  .mods>div{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px;align-items:center}.mods p{margin:0}
+  .np{width:auto;margin-left:24px;padding:6px 24px}.part.on>.say{padding-left:24px;padding-right:24px}
+  .card>.go,.in>.go{width:auto;padding:0 40px}
   .next{grid-template-columns:auto auto;justify-content:start}
   #said{padding-left:max(24px,calc((100vw - 772px)/2));padding-right:max(24px,calc((100vw - 772px)/2))}
 }
