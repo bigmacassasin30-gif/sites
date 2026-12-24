@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>History guide</title>
+<meta name="claude:search" content="A phone-first interview guide for taking a full medical history. Type the chief complaint in English or Filipino and it shows what to ask, one question at a time, adding follow-ups from each answer. It lists what has not been asked yet and builds a write-up to copy. Blue and pink, like a ballpoint pen on hospital forms.">
+<meta name="description" content="Type the chief complaint and get the right questions to ask, in Filipino and English, with a write-up at the end. Answers stay on your device.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.anthropic.com; base-uri 'none'; form-action 'none'"><!-- site only -->
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="History guide"><meta name="theme-color" content="#2243d0">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="bar">
+    <button id="who" data-act="tab" data-v="start"><b>History guide</b><span id="whotext">New patient</span></button>
+    <button class="hb" data-act="lang" id="lang" aria-label="Switch the question language">Filipino</button>
+    <button class="hb" data-act="menu">Settings</button>
+  </div>
+  <nav id="tabs" aria-label="Sections"></nav>
+</header>
+<div id="alerts" role="status"></div>
+<main id="main"></main>
+<aside id="side" aria-label="Live write-up"></aside>
+<form id="said">
+  <label for="saidin" class="vh">What the patient just said</label>
+  <input id="saidin" autocomplete="off" placeholder="Patient said… (no names)" enterkeyhint="send">
+  <button>Follow up</button>
+</form>
+<div id="toast" role="status"></div>
+<dialog id="dlg"></dialog>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
