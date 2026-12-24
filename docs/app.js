@@ -1,0 +1,811 @@
+'use strict';
+/* PDF highlighter
+   Saved data (artifact database):
+     docs/<docId>            {name, asset, thumb, size, pages, sizes:[{w,h,n}], added, opened, page, counts}
+     docs/<docId>/pages/p<n> {marks:{<markId>: mark | null}}   null = erased
+     settings/key            {names:[7 strings]}                 what each color means
+   mark: {t:type, c:color 0-6, w:width 0-2, r:[{x,y,X,Y}] or p:[x*10,y*10,…], s:text, n:note, k:created}
+   Coordinates are in PDF points from the top left of the page as displayed. */
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const COLORS = [
+  {n: 'Yellow', h: '#ffe83a', l: '#d69a00'}, {n: 'Green', h: '#93ee8c', l: '#1d9a3c'},
+  {n: 'Blue', h: '#93dbff', l: '#1273d1'}, {n: 'Pink', h: '#ffa3d0', l: '#d8175f'},
+  {n: 'Orange', h: '#ffc170', l: '#e2620a'}, {n: 'Purple', h: '#d2b6ff', l: '#7437dc'},
+  {n: 'Black', h: '#d6d6d6', l: '#1c1c1c'}];
+const letter = '<path d="M7 19 14 4l7 15M9.500 14h9" transform="translate(0 1)"/>';
+const TOOLS = {
+  read: ['Read and select', '<path d="M6 4l5 16 2.500-6.500L20 11z"/>', 'V'],
+  hl: ['Highlight', '<rect x="2" y="8" width="24" height="11" rx="2" fill="var(--c)" stroke="none"/>' + letter, 'H'],
+  ul: ['Underline', letter + '<path d="M4 25h20" stroke="var(--l)" stroke-width="3"/>', 'U'],
+  sq: ['Wavy underline', letter + '<path d="M3 25q2.750-4 5.500 0t5.500 0 5.500 0 5.500 0" stroke="var(--l)" stroke-width="2.500"/>', 'W'],
+  st: ['Strikethrough', letter + '<path d="M3 13h22" stroke="var(--l)" stroke-width="3"/>', 'S'],
+  bx: ['Box text', '<rect x="2.500" y="2" width="23" height="23" rx="3" stroke="var(--l)" stroke-width="2.500"/>' + letter, 'B'],
+  brush: ['Marker', '<path d="M4 22C9 10 13 25 24 8" stroke="var(--c)" stroke-width="9"/><path d="M4 22C9 10 13 25 24 8" stroke-width="1.200"/>', 'M'],
+  pen: ['Pen', '<path d="M5 23l2-6L19 5l4 4-12 12z"/><path d="M4 26h12" stroke="var(--l)" stroke-width="2.500"/>', 'P'],
+  area: ['Shade area', '<rect x="4" y="6" width="20" height="16" rx="2" fill="var(--c)" stroke-dasharray="4 3.500"/>', 'A'],
+  note: ['Note', '<path d="M5 5h18v12l-6 6H5z" fill="var(--c)"/><path d="M17 23v-6h6"/>', 'N'],
+  erase: ['Eraser', '<path d="M10 23l-6-6L16 5l8 8-10 10zM10 11l8 8M10 24h14"/>', 'E']};
+const TEXT = new Set(['hl', 'ul', 'sq', 'st', 'bx']);
+const LINE = [1.1, 1.9, 3], BRUSH = [8, 14, 24], PEN = [1, 2, 3.6];
+const num = v => +v || 0, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), wait = ms => new Promise(r => setTimeout(r, ms));
+const local = {get(k, d) { try { return JSON.parse(localStorage.getItem('hl-' + k)) ?? d } catch { return d } }, set(k, v) { try { localStorage.setItem('hl-' + k, JSON.stringify(v)) } catch {} }};
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => (b % 36).toString(36)).join('');
+const okId = s => /^[\w-]+$/.test(s || '');
+const lib = pdfjsLib;
+const LOCAL = !!window.HL_LOCAL, MAX_MB = LOCAL ? 100 : 32; // LOCAL: the public website, where files stay in the visitor's browser
+lib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+const loadPdf = data => lib.getDocument({data, isEvalSupported: false}).promise;
+
+let db = null, assets = null, downloads = null, library = [], names = COLORS.map(c => c.n);
+let toastT;
+function toast(t, ms = 3800) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, ms) }
+function ask(title, text, yes, {bad, value} = {}) {
+  const d = $('dlg');
+  d.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}${value != null ? `<input id="dlgV" aria-label="${esc(title)}" value="${esc(value)}">` : ''}<div><button class="btn" value="" type="button" id="dlgN">Cancel</button><button class="btn ${bad ? 'bad' : 'main'}" value="y">${esc(yes)}</button></div></form>`;
+  $('dlgN').onclick = () => d.close('');
+  d.returnValue = ''; d.showModal();
+  return new Promise(r => d.onclose = () => r(d.returnValue === 'y' ? (value != null ? $('dlgV').value.trim() : true) : null));
+}
+
+/* ---------- saving marks: one queue per page document, kept in localStorage until confirmed ---------- */
+const sessions = new Map();
+const backup = local.get('pending', {});
+class Session {
+  constructor(id) {
+    this.id = id; this.remote = {}; this.pend = {}; this.fly = {}; this.has = new Set(); this.ready = false; this.failed = false;
+    for (const [p, m] of Object.entries(backup[id] || {})) this.pend[p] = {...m};
+    sessions.set(id, this);
+    this.off = db.collection(`docs/${id}/pages`).onSnapshot(s => {
+      for (const c of s.docChanges()) {
+        const p = +c.doc.id.slice(1);
+        if (c.type === 'removed') { delete this.remote[p]; this.has.delete(p) } else { this.remote[p] = {...(c.doc.data().marks || {})}; this.has.add(p) }
+        this.onpage?.(p);
+      }
+      if (!s.metadata.fromCache && !this.ready) { this.ready = true; for (const p in this.pend) this.flush(+p) }
+      this.status();
+    }, () => { this.failed = true; this.status() });
+  }
+  marks(p) {
+    const all = {...this.remote[p], ...this.fly[p], ...this.pend[p]}, out = [];
+    for (const id in all) if (all[id]) out.push([id, all[id]]);
+    return out.sort((a, b) => num(a[1].k) - num(b[1].k));
+  }
+  pages() { return [...new Set([...Object.keys(this.remote), ...Object.keys(this.fly), ...Object.keys(this.pend)].map(Number))].sort((a, b) => a - b) }
+  put(p, id, mark) { (this.pend[p] ??= {})[id] = mark; this.save(); clearTimeout(this['t' + p]); this['t' + p] = setTimeout(() => this.flush(p), 350); this.status() }
+  save() {
+    const o = {}; for (const src of [this.fly, this.pend]) for (const p in src) if (Object.keys(src[p]).length) o[p] = {...o[p], ...src[p]};
+    if (Object.keys(o).length) backup[this.id] = o; else delete backup[this.id];
+    local.set('pending', backup);
+  }
+  busy() { return !!backup[this.id] }
+  async flush(p) {
+    if (!this.ready || this.fly[p] || !this.pend[p] || !Object.keys(this.pend[p]).length) return;
+    const f = this.fly[p] = this.pend[p]; delete this.pend[p];
+    const ref = db.doc(`docs/${this.id}/pages/p${p}`);
+    let ok = false;
+    try { await (this.has.has(p) ? ref.update({marks: f}) : ref.set({marks: f})); ok = true } catch (e) { this.err = e?.code }
+    delete this.fly[p];
+    if (ok) { this.failed = false; this.has.add(p); this.remote[p] = {...this.remote[p], ...f} } else { this.pend[p] = {...f, ...this.pend[p]}; this.failed = true }
+    this.save(); this.status();
+    if (this.pend[p]) setTimeout(() => this.flush(p), ok ? 50 : 6000);
+    else if (this.closed && !this.busy()) this.end();
+  }
+  status() {
+    if (cur?.s !== this) return;
+    const el = $('sync');
+    el.className = this.failed ? 'bad' : '';
+    el.textContent = this.failed ? (this.err === 'quota_exceeded' ? 'Storage full' : 'Not saved yet') : this.busy() ? 'Saving…' : 'Saved';
+  }
+  close() { this.closed = true; this.onpage = null; for (const p in this.pend) this.flush(+p); if (!this.busy()) this.end() }
+  end() { this.off(); sessions.delete(this.id) }
+}
+const metaChain = {};
+const saveMeta = (id, o) => metaChain[id] = (metaChain[id] || Promise.resolve()).then(() => db.doc('docs/' + id).update(o)).catch(() => {});
+
+/* ---------- library ---------- */
+function drawLibrary() {
+  const q = $('q').value.trim().toLowerCase();
+  $('wait').hidden = true; $('shelfH').hidden = !library.length; $('q').hidden = library.length < 5;
+  $('drop').hidden = !!library.length || !assets;
+  $('cards').innerHTML = library.filter(d => !q || d.name.toLowerCase().includes(q)).map(d => {
+    const c = COLORS.map((_, i) => num(d.counts?.[i])), n = c.reduce((a, b) => a + b, 0);
+    return `<li><button class="open" data-open="${esc(d.id)}"><span class="cover">${okId(d.thumb) ? `<img alt="" loading="lazy" ${LOCAL ? `data-th="${d.thumb}"` : `src="/_blob/${d.thumb}"`}>` : '<svg viewBox="0 0 80 300" style="--c:#ffe53d"><use href="#marker"/></svg>'}</span>
+<span class="mix">${c.map((v, i) => v ? `<i style="flex:${v};background:${COLORS[i].h}"></i>` : '').join('')}</span><b>${esc(d.name)}</b><small>Page ${num(d.page) || 1} of ${num(d.pages)}${n ? `, ${n} mark${n > 1 ? 's' : ''}` : ''}</small></button>
+<button class="more" data-more="${esc(d.id)}" aria-label="Options for ${esc(d.name)}">⋯</button></li>`}).join('');
+  if (LOCAL) { $('bakAll').hidden = !library.length; for (const i of document.querySelectorAll('[data-th]')) thumb(i.dataset.th).then(u => { if (u) i.src = u }) }
+}
+const thumbs = {}, thumb = id => thumbs[id] ||= assets.open(id).then(f => URL.createObjectURL(new Blob([f.buf], {type: 'image/jpeg'}))).catch(() => null);
+async function showRoom() {
+  try {
+    const {usage: u} = await assets.list(), mb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
+    $('room').textContent = LOCAL ? `${mb(u.bytes)} used on this device` : `${mb(u.bytes)} of ${mb(u.maxBytes)} used`; $('room').hidden = !u.bytes;
+  } catch {}
+}
+const busy = (t, f) => { $('busy').hidden = !t; $('busyT').textContent = t || ''; $('busyB').style.width = (f || 0) * 100 + '%' };
+async function ingest(f, from) { // from: a backup's {id, name, page, marks}
+  let pdf;
+  try {
+    busy(`Reading ${f.name}`, .1);
+    pdf = await loadPdf(await f.arrayBuffer());
+    const sizes = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const v = (await pdf.getPage(i)).getViewport({scale: 1}), w = Math.round(v.width * 10) / 10, h = Math.round(v.height * 10) / 10, l = sizes.at(-1);
+      if (l && l.w === w && l.h === h) l.n++; else sizes.push({w, h, n: 1});
+      if (i % 20 === 0) busy(`Reading ${f.name}`, .1 + .3 * i / pdf.numPages);
+    }
+    busy(`Saving ${f.name}`, .5);
+    const p1 = await pdf.getPage(1), v = p1.getViewport({scale: 360 / p1.getViewport({scale: 1}).width}), c = document.createElement('canvas');
+    c.width = v.width; c.height = Math.min(v.height, 720);
+    await p1.render({canvasContext: c.getContext('2d'), viewport: v}).promise;
+    const jpg = await new Promise(r => c.toBlob(r, 'image/jpeg', .8));
+    const up = await assets.upload(f, {type: 'application/pdf'});
+    busy(`Saving ${f.name}`, .9);
+    const th = await assets.upload(jpg, {type: 'image/jpeg'}).catch(() => null), id = from?.id || 'd' + newId();
+    const counts = from ? await putMarks(id, from.marks, pdf.numPages) : {};
+    await db.doc('docs/' + id).set({name: from?.name || f.name.replace(/\.pdf$/i, ''), asset: up.id, thumb: th?.id || '', size: f.size, pages: pdf.numPages, sizes, added: Date.now(), opened: Date.now(), page: clamp(num(from?.page) || 1, 1, pdf.numPages), counts});
+    return id;
+  } catch (e) {
+    toast(e?.name === 'PasswordException' ? `${f.name} needs a password. Save a copy without one, then add that.` : e?.code === 'quota_or_state' || e?.code === 'quota_exceeded' ? 'Storage is full. Delete a PDF you no longer need, then try again.' : e?.name === 'InvalidPDFException' ? `${f.name} is damaged or not a real PDF.` : `${f.name} could not be added. ${e?.message || ''}`, 7000);
+  } finally { pdf?.destroy() }
+}
+async function addFiles(files) {
+  if (!db || !assets) return toast('Your library is still opening. Try again in a moment.');
+  let last;
+  for (const f of files) {
+    if (LOCAL && /\.hlbackup$/i.test(f.name)) { await openBackup(f); continue }
+    if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { toast(`${f.name} is not a PDF.`); continue }
+    if (f.size > MAX_MB * 1048576) { toast(`${f.name} is ${Math.round(f.size / 1048576)} MB. The limit is ${MAX_MB} MB, so split or compress it first.`, 7000); continue }
+    last = await ingest(f);
+  }
+  busy(); showRoom();
+  if (last && files.length === 1) { for (let i = 0; i < 20 && !library.some(d => d.id === last); i++) await wait(100); go(last) }
+}
+
+/* backups (public website): one .hlbackup file, a zip holding the PDFs and marks.json */
+const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.body.append(s) });
+const TYPES = new Set(['hl', 'ul', 'sq', 'st', 'bx', 'brush', 'pen', 'area', 'note']);
+async function putMarks(id, marks, pages) { // adds a backup's marks to what is here; the same mark in both takes the backup's version
+  const counts = {}; for (let i = 0; i < 7; i++) counts[i] = 0;
+  const have = await db.collection(`docs/${id}/pages`).get(), all = {};
+  for (const d of have.docs) all[d.id.slice(1)] = {...d.data().marks};
+  for (const [p, list] of Object.entries(marks && typeof marks === 'object' ? marks : {})) {
+    if (!/^\d+$/.test(p) || +p < 1 || +p > pages || !list || typeof list !== 'object') continue;
+    const clean = {};
+    for (const [k, m] of Object.entries(list)) if (okId(k)) { if (m === null) clean[k] = null; else if (m && TYPES.has(m.t)) { const q = keep({...m, s: String(m.s || ''), n: String(m.n || '')}); if (q.p) q.p = q.p.map(num); clean[k] = q } }
+    all[p] = {...all[p], ...clean};
+    await db.doc(`docs/${id}/pages/p${+p}`).set({marks: all[p]});
+  }
+  for (const p in all) for (const m of Object.values(all[p])) if (m) counts[num(m.c)] = num(counts[num(m.c)]) + 1;
+  return counts;
+}
+async function saveBackup(list) {
+  toast('Preparing the backup…', 60000);
+  try {
+    if (!window.fflate) await script('lib/fflate.js');
+    const files = {}, out = {app: 'pdf-highlighter', version: 1, saved: new Date().toISOString(), names, docs: []};
+    for (const d of list) {
+      files[`${d.id}.pdf`] = new Uint8Array((await assets.open(d.asset)).buf); const marks = {};
+      for (const p of (await db.collection(`docs/${d.id}/pages`).get()).docs) marks[p.id.slice(1)] = p.data().marks || {};
+      out.docs.push({id: d.id, name: d.name, page: num(d.page), marks});
+    }
+    files['marks.json'] = new TextEncoder().encode(JSON.stringify(out));
+    const data = new Blob([fflate.zipSync(files, {level: 0})], {type: 'application/octet-stream'}), t = new Date(), day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+    await downloads.save({filename: (list.length === 1 ? list[0].name.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').trim() : 'All PDFs') + ` ${day}.hlbackup`, data});
+    toast('Backup saved to your downloads. Open it on another device to continue there.', 5000);
+  } catch (e) { console.error(e); toast('The backup could not be made. Try one PDF at a time from its ⋯ menu.', 6000) }
+}
+async function openBackup(f) {
+  busy(`Opening ${f.name}`, .1); let n = 0;
+  try {
+    if (!window.fflate) await script('lib/fflate.js');
+    const z = fflate.unzipSync(new Uint8Array(await f.arrayBuffer())), b = JSON.parse(new TextDecoder().decode(z['marks.json']));
+    if (b.app !== 'pdf-highlighter' || !Array.isArray(b.docs)) throw Error('format');
+    if (Array.isArray(b.names) && names.every((x, i) => x === COLORS[i].n)) await db.doc('settings/key').set({names: COLORS.map((c, i) => String(b.names[i] || c.n).slice(0, 40))});
+    for (const d of b.docs) {
+      if (!/^d\w{6,30}$/.test(d?.id) || !z[d.id + '.pdf']) continue;
+      const name = String(d.name || 'Untitled').slice(0, 200), old = library.find(x => x.id === d.id);
+      if (old) { const counts = await putMarks(d.id, d.marks, old.pages); await saveMeta(d.id, {counts, page: clamp(num(d.page) || 1, 1, old.pages), opened: Date.now()}); n++ }
+      else if (await ingest(new File([z[d.id + '.pdf']], name + '.pdf', {type: 'application/pdf'}), {id: d.id, name, page: d.page, marks: d.marks})) n++;
+    }
+    toast(n === 1 ? 'Backup opened: 1 PDF is up to date here.' : `Backup opened: ${n} PDFs are up to date here.`, 5000);
+  } catch (e) { console.error(e); toast(`${f.name} is not a backup from this app, or it is damaged.`, 6000) }
+  busy(); showRoom();
+}
+async function libraryMenu(btn, id) {
+  const d = library.find(x => x.id === id); if (!d) return;
+  openMenu(btn, `${LOCAL ? '<button data-a="bak">Save a backup</button>' : ''}<button data-a="ren">Rename</button><button data-a="del">Delete</button>`, async a => {
+    closeMenu();
+    if (a === 'bak') return saveBackup([d]);
+    if (a === 'ren') { const v = await ask('Rename', '', 'Save', {value: d.name}); if (v) saveMeta(id, {name: v}) }
+    else if (await ask(`Delete “${d.name}”?`, `The PDF and every mark on it are removed from ${LOCAL ? 'this device' : 'all your devices'}. This cannot be undone.`, 'Delete', {bad: true})) {
+      try {
+        const pages = await db.collection(`docs/${id}/pages`).get();
+        await db.doc('docs/' + id).delete();
+        for (const p of pages.docs) await db.doc(`docs/${id}/pages/${p.id}`).delete();
+        for (const a of [d.asset, d.thumb]) if (a) await assets?.delete(a).catch(() => {});
+        showRoom();
+      } catch { toast('It could not be deleted completely. Check your connection and try again.') }
+    }
+  });
+}
+
+/* ---------- reader ---------- */
+let cur = null, zoom = 1, tool = 'read', color = 0, width = 1, fingers = local.get('fingers', null);
+let undo = [], redo = [], sel = null;
+const stage = $('stage'), pagesEl = $('pages');
+
+async function openDoc(id, at) {
+  const d = library.find(x => x.id === id);
+  if (!d) { toast('That PDF is no longer in your library.'); return go('') }
+  if (cur) closeDoc();
+  const me = cur = {id, d, sheets: [], words: [], wordP: [], text: [], drawn: new Map(), page: 1, s: sessions.get(id) || new Session(id)};
+  me.s.closed = false; undo = []; redo = [];
+  $('lib').hidden = true; $('reader').hidden = false; $('name').textContent = d.name; $('pgT').textContent = '/ ' + num(d.pages);
+  document.title = d.name;
+  $('load').hidden = false; $('loadT').textContent = 'Opening the PDF'; $('loadB').style.width = '4%';
+  pagesEl.innerHTML = ''; me.s.status(); drawTools();
+  try {
+    if (LOCAL) me.pdf = await loadPdf(new Uint8Array((await assets.open(d.asset)).buf));
+    else {
+    const res = await fetch('/_blob/' + d.asset); if (!res.ok) throw Error('missing');
+    const rd = res.body.getReader(), buf = new Uint8Array(num(d.size)); let n = 0, extra = null;
+    for (;;) { const {done, value} = await rd.read(); if (done) break; if (cur !== me) return rd.cancel(); if (n + value.length > buf.length) { extra = value; break } buf.set(value, n); n += value.length; $('loadB').style.width = 4 + 86 * n / buf.length + '%' }
+    if (extra) throw Error('size');
+    me.pdf = await loadPdf(buf.subarray(0, n));
+    }
+  } catch (e) { if (cur === me) { $('loadT').textContent = LOCAL ? 'This PDF could not be loaded. It may have been cleared from this browser; open a backup to bring it back.' : 'This PDF could not be loaded. Check your connection, then go back and open it again.' } return }
+  if (cur !== me) return me.pdf.destroy();
+  let html = '', p = 0;
+  for (const s of d.sizes) for (let i = 0; i < s.n; i++) html += `<div class="sheet" data-p="${++p}" style="--w:${num(s.w)};--h:${num(s.h)}"><div class="txt"></div><svg class="hl" viewBox="0 0 ${num(s.w)} ${num(s.h)}"></svg><svg class="ov" viewBox="0 0 ${num(s.w)} ${num(s.h)}"></svg></div>`;
+  pagesEl.innerHTML = html; me.sheets = [null, ...pagesEl.children];
+  $('load').hidden = true;
+  me.s.onpage = p => { drawMarks(p); panelSoon() };
+  for (const p of me.s.pages()) drawMarks(p);
+  me.page = clamp(num(at?.page || d.page) || 1, 1, d.pages);
+  setZoom(at?.zoom || fitWidth() * clamp(num(local.get('rel', 1)) || 1, .3, 4)); jump(me.page, at?.dy);
+  saveMeta(id, {opened: Date.now()}); fillPanel(); stage.focus({preventScroll: true}); allText(me);
+}
+function closeDoc() {
+  const c = cur; if (!c) return;
+  closePop(); closeMenu(); clearSel(); sendMeta(); cur = null;
+  for (const r of c.drawn.values()) r.task?.cancel?.();
+  c.pdf?.destroy(); c.s.close(); pagesEl.innerHTML = ''; document.title = 'PDF highlighter';
+}
+let metaT;
+function sendMeta() {
+  clearTimeout(metaT); if (!cur?.pdf) return;
+  const counts = {}; for (const p of cur.s.pages()) for (const [, m] of cur.s.marks(p)) counts[num(m.c)] = num(counts[num(m.c)]) + 1;
+  for (let i = 0; i < 7; i++) counts[i] = num(counts[i]);
+  const key = cur.page + JSON.stringify(counts); if (key === cur.metaKey) return; cur.metaKey = key;
+  if (cur.s.ready) saveMeta(cur.id, {page: cur.page, counts});
+}
+const metaSoon = () => { clearTimeout(metaT); metaT = setTimeout(sendMeta, 2500) };
+const go = id => { const h = id ? '#' + id : ''; if (location.hash !== h) { history.pushState(null, '', h || location.pathname + location.search) } route() };
+function route(at) {
+  const id = location.hash.slice(1);
+  if (/^d\w{6,}$/.test(id) && db) { if (cur?.id !== id) openDoc(id, at) }
+  else { closeDoc(); $('reader').hidden = true; $('lib').hidden = false; if (db) drawLibrary() }
+}
+
+/* zoom and scrolling */
+const fitWidth = () => { const s = cur.sheets[cur.page].style, w = +s.getPropertyValue('--w'), h = +s.getPropertyValue('--h'); return Math.min(stage.clientWidth - 32, w > h ? 1400 : 940) / w };
+const centre = () => { stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2 };
+// zoom is remembered per device, relative to page width, so slides and chapters both open at a sensible size
+const keepZoom = () => local.set('rel', zoom / fitWidth());
+let zoomT;
+function setZoom(z, cx, cy) {
+  z = clamp(z, .2, 6); if (!cur?.sheets.length) return;
+  const b = stage.getBoundingClientRect(); cx ??= b.left + b.width / 2; cy ??= b.top + b.height / 3;
+  const el = sheetAt(cx, cy) || cur.sheets[cur.page], r = el.getBoundingClientRect(), fx = (cx - r.left) / r.width, fy = (cy - r.top) / r.height;
+  zoom = z; pagesEl.style.setProperty('--z', z);
+  const q = el.getBoundingClientRect();
+  stage.scrollLeft += q.left + fx * q.width - cx; stage.scrollTop += q.top + fy * q.height - cy;
+  clearTimeout(zoomT); zoomT = setTimeout(() => { if (cur) { draw() } }, 160); closePop();
+}
+const userZoom = (z, x, y) => { setZoom(z, x, y); keepZoom() };
+function jump(p, dy = 0) { const s = cur?.sheets[p]; if (!s) return; stage.scrollTop = s.offsetTop - 10 + dy * zoom; if (s.offsetWidth <= stage.clientWidth) centre(); cur.page = p; $('pgN').value = p; setTitle(); draw() }
+function sheetAt(x, y) {
+  let best = null, bd = 12;
+  for (let i = Math.max(1, cur.page - 3); i < cur.sheets.length && i <= cur.page + 6; i++) {
+    const r = cur.sheets[i].getBoundingClientRect(), d = Math.max(r.left - x, x - r.right, r.top - y, y - r.bottom);
+    if (d < bd) { bd = d; best = cur.sheets[i] }
+  }
+  return best;
+}
+function onScroll() {
+  if (!cur?.sheets.length) return;
+  const y = stage.scrollTop + stage.clientHeight * .35; let a = 1, b = cur.sheets.length - 1;
+  while (a < b) { const m = (a + b + 1) >> 1; if (cur.sheets[m].offsetTop <= y) a = m; else b = m - 1 }
+  if (a !== cur.page) { cur.page = a; setTitle(); if (document.activeElement !== $('pgN')) $('pgN').value = a; metaSoon() }
+  draw();
+}
+let scrollF; stage.addEventListener('scroll', () => { scrollF ||= requestAnimationFrame(() => { scrollF = 0; onScroll() }); if (sel) placePop() }, {passive: true});
+
+/* drawing pages: nearest first, one at a time; far pages give their memory back */
+let drawing = false;
+function near() {
+  const t = stage.scrollTop, h = stage.clientHeight, out = [];
+  for (let i = Math.max(1, cur.page - 3); i < cur.sheets.length && i <= cur.page + 12; i++) {
+    const s = cur.sheets[i], a = s.offsetTop, b = a + s.offsetHeight, d = Math.max(a - t - h, t - b, 0);
+    if (d < h * .9) out.push([d, i]);
+  }
+  return out.sort((a, b) => a[0] - b[0]).map(x => x[1]);
+}
+async function draw() {
+  if (drawing || !cur?.pdf) return; drawing = true;
+  const me = cur;
+  try {
+    for (;;) {
+      if (cur !== me) break;
+      const want = near(), max = matchMedia('(pointer:coarse)').matches ? 6e6 : 12e6;
+      for (const [i, r] of me.drawn) if (!want.includes(i) && Math.abs(i - me.page) > 3) { r.c.width = r.c.height = 0; r.c.remove(); me.drawn.delete(i) }
+      const scale = i => { const s = me.sheets[i].style, w = +s.getPropertyValue('--w'), h = +s.getPropertyValue('--h'); return Math.min(zoom * Math.min(devicePixelRatio || 1, 3), Math.sqrt(max / (w * h))) };
+      const n = want.find(i => { const r = me.drawn.get(i); return !r || Math.abs(r.z / scale(i) - 1) > .02 });
+      if (!n) break;
+      const z = scale(n), page = await me.pdf.getPage(n), v = page.getViewport({scale: z}), c = document.createElement('canvas');
+      c.width = Math.round(v.width); c.height = Math.round(v.height);
+      const task = page.render({canvasContext: c.getContext('2d', {alpha: false}), viewport: v});
+      try { await task.promise } catch (e) { if (cur !== me) break }
+      if (cur !== me) break;
+      const old = me.drawn.get(n); me.sheets[n].prepend(c); if (old) { old.c.width = old.c.height = 0; old.c.remove() }
+      me.drawn.set(n, {c, z}); getWords(n);
+    }
+  } catch (e) { console.error(e) } finally { drawing = false; if (cur && cur !== me) draw() }
+}
+
+/* ---------- words: positions of every word, so marks snap to text the same way with mouse, finger or Pencil ---------- */
+const meas = document.createElement('canvas').getContext('2d');
+function getWords(n) {
+  const me = cur;
+  return me.wordP[n] ||= (async () => {
+    const page = await me.pdf.getPage(n), v = page.getViewport({scale: 1}), tc = await page.getTextContent(), out = [];
+    let grp = 0, prev = null;
+    for (const it of tc.items) {
+      if (!it.str) { continue }
+      const t = lib.Util.transform(v.transform, it.transform), h = Math.hypot(t[2], t[3]) || 1, L = Math.hypot(t[0], t[1]) || 1, cos = t[0] / L, sin = t[1] / L;
+      const st = tc.styles[it.fontName] || {}, up = clamp(st.ascent || .82, .7, 1) * h, dn = clamp(-(st.descent || -.2), .15, .3) * h;
+      meas.font = '40px ' + (st.fontFamily || 'sans-serif');
+      const full = meas.measureText(it.str).width || 1;
+      for (const w of it.str.matchAll(/\S+/g)) {
+        const a = meas.measureText(it.str.slice(0, w.index)).width / full * it.width, b = meas.measureText(it.str.slice(0, w.index + w[0].length)).width / full * it.width;
+        const X = [], Y = [];
+        for (const [d, u] of [[a, up], [b, up], [a, -dn], [b, -dn]]) { X.push(t[4] + d * cos + u * sin); Y.push(t[5] + d * sin - u * cos) }
+        const o = {x: Math.min(...X), y: Math.min(...Y), X: Math.max(...X), Y: Math.max(...Y), s: w[0], h};
+        const joined = prev && w.index === 0 && !prev.sp && sameLine(prev, o) && Math.abs(o.x - prev.X) < .12 * h;
+        o.g = joined ? prev.g : ++grp; o.sp = w.index + w[0].length < it.str.length; out.push(o); prev = o;
+      }
+      if (/\s$/.test(it.str) && prev) prev.sp = true;
+    }
+    putText(me, n, out); return me.words[n] = out;
+  })().catch(() => me.words[n] = []);
+}
+/* The page picture is a canvas, so its words are also kept as real text underneath it. Browser side chats (ChatGPT and
+   others), screen readers and translators read that text, and a selection made here is a real browser selection too. */
+function putText(me, n, ws) {
+  let t = ''; ws.forEach((w, i) => { const q = ws[i - 1]; if (q && q.g !== w.g) t += sameLine(q, w) ? ' ' : '\n'; w.o = t.length; t += w.s });
+  me.text[n] = t; const el = me.sheets[n]?.querySelector('.txt'); if (!el) return;
+  const h = document.createElement('p'), p = document.createElement('p'); h.textContent = `Page ${n} of ${me.d.pages}`; p.textContent = t || 'This page is an image with no readable text.'; el.replaceChildren(h, p);
+}
+async function allText(me) { for (let n = 1; n <= me.d.pages && cur === me; n++) { await getWords(n); if (n % 5 === 0) await wait(0) } }
+function nativeSel(p, ws) {
+  const s = getSelection(); s.removeAllRanges(); if (!ws?.length || matchMedia('(pointer:coarse)').matches) return;
+  const node = cur.sheets[p].querySelector('.txt p + p')?.firstChild; if (!node) return;
+  const r = document.createRange(); r.setStart(node, Math.min(...ws.map(w => w.o))); r.setEnd(node, Math.max(...ws.map(w => w.o + w.s.length))); s.addRange(r);
+}
+const setTitle = () => { document.title = `${cur.d.name} (page ${cur.page} of ${cur.d.pages})` };
+const sameLine = (a, b) => Math.min(a.Y, b.Y) - Math.max(a.y, b.y) > .5 * Math.min(a.Y - a.y, b.Y - b.y);
+function nearest(ws, x, y) {
+  let k = -1, bd = 1e9;
+  for (let i = 0; i < ws.length; i++) { const w = ws[i], dx = Math.max(w.x - x, x - w.X, 0), dy = Math.max(w.y - y, y - w.Y, 0), d = dx + dy * 3; if (d < bd) { bd = d; k = i } }
+  return [k, bd];
+}
+function pick(ws, a, b) {
+  const A = nearest(ws, a.x, a.y)[0], B = nearest(ws, b.x, b.y)[0]; if (A < 0) return [];
+  let got;
+  if (sameLine(ws[A], ws[B])) { const lo = Math.min(ws[A].x, ws[B].x) - .1, hi = Math.max(ws[A].X, ws[B].X) + .1; got = ws.filter(w => sameLine(w, ws[A]) && w.x >= lo && w.X <= hi).sort((p, q) => p.x - q.x) }
+  else got = ws.slice(Math.min(A, B), Math.max(A, B) + 1);
+  const g = new Set(got.map(w => w.g)); if (got.length < ws.length) for (const w of ws) if (g.has(w.g) && !got.includes(w)) got.push(w);
+  return got;
+}
+function toRects(ws) {
+  const out = []; let l = null;
+  for (const w of ws) {
+    if (l && sameLine(l, w) && w.x - l.X < 2.5 * w.h && w.x > l.x - 1) { l.X = Math.max(l.X, w.X); l.y = Math.min(l.y, w.y); l.Y = Math.max(l.Y, w.Y) }
+    else out.push(l = {x: w.x, y: w.y, X: w.X, Y: w.Y});
+  }
+  const r = v => Math.round(v * 10) / 10; return out.map(o => ({x: r(o.x), y: r(o.y), X: r(o.X), Y: r(o.Y)}));
+}
+const toText = ws => ws.reduce((s, w, i) => s + (i && ws[i - 1].g !== w.g ? ' ' : '') + w.s, '');
+
+/* ---------- marks as SVG ---------- */
+const inkPath = p => { if (!Array.isArray(p) || p.length < 2) return ''; const a = p.map(v => num(v) / 10); if (a.length < 6) return `M${a[0]} ${a[1]}L${a[2] ?? a[0]} ${(a[3] ?? a[1]) + .01}`; let d = `M${a[0]} ${a[1]}`; for (let i = 2; i < a.length - 2; i += 2) d += `Q${a[i]} ${a[i + 1]} ${(a[i] + a[i + 2]) / 2} ${(a[i + 1] + a[i + 3]) / 2}`; return d + `L${a.at(-2)} ${a.at(-1)}` };
+const wavy = (x, X, y) => { let d = `M${x} ${y}`, u = 1; for (let a = x; a < X - .1; a += 3, u = -u) { const e = Math.min(a + 3, X); d += `Q${(a + e) / 2} ${y + u * 2.6} ${e} ${y}` } return d };
+const rects = m => (Array.isArray(m.r) ? m.r : []).map(r => ({x: num(r.x), y: num(r.y), X: num(r.X), Y: num(r.Y)}));
+function svgOf(m) {
+  const c = COLORS[num(m.c)] || COLORS[0], w = clamp(num(m.w), 0, 2), R = rects(m); let hl = '', ov = '';
+  const line = (d, k = 1) => `<path d="${d}" fill="none" stroke="${c.l}" stroke-width="${LINE[w] * k}" stroke-linecap="round"/>`;
+  if (m.t === 'hl') hl = R.map(r => `<rect x="${r.x - 1}" y="${r.y}" width="${r.X - r.x + 2}" height="${r.Y - r.y}" rx="2" fill="${c.h}"/>`).join('');
+  else if (m.t === 'ul') ov = R.map(r => line(`M${r.x} ${r.Y + .6}H${r.X}`)).join('');
+  else if (m.t === 'sq') ov = R.map(r => line(wavy(r.x, r.X, r.Y + 1.2), .8)).join('');
+  else if (m.t === 'st') ov = R.map(r => line(`M${r.x} ${r.y + (r.Y - r.y) * .56}H${r.X}`)).join('');
+  else if (m.t === 'bx') ov = R.map(r => `<rect x="${r.x - 2}" y="${r.y - .5}" width="${r.X - r.x + 4}" height="${r.Y - r.y + 1}" rx="3" fill="none" stroke="${c.l}" stroke-width="${LINE[w]}"/>`).join('');
+  else if (m.t === 'area') { hl = R.map(r => `<rect x="${r.x}" y="${r.y}" width="${r.X - r.x}" height="${r.Y - r.y}" rx="2" fill="${c.h}" opacity=".7"/>`).join(''); ov = R.map(r => `<rect x="${r.x}" y="${r.y}" width="${r.X - r.x}" height="${r.Y - r.y}" rx="2" fill="none" stroke="${c.l}" stroke-width="1"/>`).join('') }
+  else if (m.t === 'brush') hl = `<path d="${inkPath(m.p)}" fill="none" stroke="${c.h}" stroke-width="${BRUSH[w]}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  else if (m.t === 'pen') ov = `<path d="${inkPath(m.p)}" fill="none" stroke="${c.l}" stroke-width="${PEN[w]}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  else if (m.t === 'note' && R[0]) ov = `<path d="M${R[0].x} ${R[0].y}h20v13l-7 7h-13z" fill="${c.h}" stroke="${c.l}" stroke-width="1.200" stroke-linejoin="round"/><path d="M${R[0].x + 4} ${R[0].y + 6}h12M${R[0].x + 4} ${R[0].y + 11}h7" stroke="${c.l}" stroke-width="1.400" stroke-linecap="round"/>`;
+  if (m.n && m.t !== 'note') { const b = bounds(m); if (b) ov += `<path d="M${b.X + 1} ${b.y - 5}h10v7l-3.500 3.500h-6.500z" fill="${c.h}" stroke="${c.l}" stroke-width="1" stroke-linejoin="round"/>` }
+  return [hl, ov];
+}
+function bounds(m) {
+  let R = rects(m); if (m.p) { const x = m.p.filter((_, i) => i % 2 === 0).map(v => v / 10), y = m.p.filter((_, i) => i % 2).map(v => v / 10); R = [{x: Math.min(...x), y: Math.min(...y), X: Math.max(...x), Y: Math.max(...y)}] }
+  if (!R.length) return null;
+  return {x: Math.min(...R.map(r => r.x)), y: R[0].y, X: m.p ? R[0].X : R.at(-1).X, Y: Math.max(...R.map(r => r.Y)), ...(R.length > 1 ? {y: R.at(-1).y} : {})};
+}
+function drawMarks(p) {
+  const s = cur?.sheets[p]; if (!s) return; let a = '', b = '';
+  for (const [, m] of cur.s.marks(p)) { const [h, o] = svgOf(m); a += h; b += o }
+  s.querySelector('.hl').innerHTML = a + (cur.temp?.p === p ? cur.temp.hl : ''); s.querySelector('.ov').innerHTML = b + (cur.temp?.p === p ? cur.temp.ov : '');
+}
+function hitMark(p, x, y, pad = 3) {
+  const all = cur.s.marks(p).reverse();
+  for (const [id, m] of all) {
+    if (m.p) {
+      const q = m.p, w = (m.t === 'brush' ? BRUSH : PEN)[clamp(num(m.w), 0, 2)] / 2 + pad;
+      for (let i = 0; i < q.length; i += 2) { const ax = q[i] / 10, ay = q[i + 1] / 10, bx = (q[i + 2] ?? q[i]) / 10, by = (q[i + 3] ?? q[i + 1]) / 10, L = (bx - ax) ** 2 + (by - ay) ** 2, t = L ? clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / L, 0, 1) : 0; if (Math.hypot(ax + t * (bx - ax) - x, ay + t * (by - ay) - y) < w) return [id, m] }
+    } else if (rects(m).some(r => x > r.x - pad && x < r.X + pad && y > r.y - pad && y < r.Y + pad)) return [id, m];
+  }
+  return null;
+}
+
+/* ---------- edits with undo ---------- */
+const keep = m => m && {t: m.t, c: num(m.c), w: num(m.w), s: m.s || '', n: m.n || '', k: num(m.k), ...(m.p ? {p: [...m.p]} : {r: rects(m)})};
+function apply(ops, record = true) {
+  if (!ops.length || !cur) return;
+  for (const o of ops) cur.s.put(o.p, o.id, keep(o.b));
+  for (const p of new Set(ops.map(o => o.p))) drawMarks(p);
+  if (record) { undo.push(ops); if (undo.length > 200) undo.shift(); redo = [] }
+  drawUndo(); panelSoon(); metaSoon();
+}
+function step(from, to) { const ops = from.pop(); if (!ops) return; closePop(); to.push(ops); apply((from === undo ? ops.map(o => ({...o, b: o.a})) : ops), false); drawUndo(); const p = ops[0].p; if (Math.abs(p - cur.page) > 1) jump(p) }
+function addMark(p, m, extra = []) { const id = 'm' + newId(); m = {c: color, w: width, s: '', n: '', k: Date.now(), ...m}; apply([...extra, {p, id, a: null, b: m}]); return id }
+function addText(p, t, ws, r = toRects(ws), c = color) {
+  // marking exactly over an older mark of the same kind replaces it, so a color can be changed by marking again
+  const extra = []; let n = '';
+  for (const [id, m] of cur.s.marks(p)) if (m.t === t && rects(m).every(q => r.some(o => sameLine(o, q) && o.x <= q.x + 1 && o.X >= q.X - 1))) { extra.push({p, id, a: m, b: null}); if (m.n) n += (n ? '\n' : '') + m.n }
+  return addMark(p, {t, r, s: toText(ws), n, c}, extra);
+}
+
+/* ---------- pointer input ---------- */
+let drag = null, pinch = null;
+const ptIn = (sheet, e) => { const r = sheet.getBoundingClientRect(); return {x: (e.clientX - r.left) / zoom, y: (e.clientY - r.top) / zoom} };
+const fingerDraws = () => fingers !== false;
+const marks = e => e.pointerType !== 'touch' || (tool !== 'read' && fingerDraws());
+stage.addEventListener('pointerdown', e => {
+  if (e.button || !cur?.sheets.length) return;
+  if (e.pointerType === 'pen') { pinch = null; if (drag?.touch) cancelDrag() } // a resting palm never blocks the Pencil
+  if (drag || pinch) return;
+  closePop(); closeMenu(); clearSel();
+  if (e.pointerType === 'pen' && fingers === null) { fingers = false; local.set('fingers', false); toast('Pencil detected: fingers now scroll while the Pencil marks. Change this in the menu.', 5000) }
+  const sheet = sheetAt(e.clientX, e.clientY); if (!sheet) return;
+  const p = +sheet.dataset.p, a = ptIn(sheet, e);
+  drag = {id: e.pointerId, p, sheet, a, b: a, sx: e.clientX, sy: e.clientY, t: Date.now(), moved: false, tool: marks(e) ? tool : 'tap', touch: e.pointerType === 'touch', ops: []};
+  if (drag.tool === 'tap') return;
+  try { stage.setPointerCapture(e.pointerId) } catch {}
+  getWords(p);
+  if (drag.tool === 'brush' || drag.tool === 'pen') drag.pts = [Math.round(a.x * 10), Math.round(a.y * 10)];
+  if (drag.tool === 'erase') rub(a);
+  if (drag.tool === 'read') { const ws = cur.words[p]; if (!ws || nearest(ws, a.x, a.y)[1] > 14) drag.tool = 'pan' }
+});
+stage.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < (drag.pts ? 1 : 5)) return;
+  drag.moved = true;
+  if (drag.tool === 'pan') { stage.scrollLeft -= e.clientX - (drag.lx ?? drag.sx); stage.scrollTop -= e.clientY - (drag.ly ?? drag.sy); drag.lx = e.clientX; drag.ly = e.clientY; return }
+  if (drag.pts) for (const q of e.getCoalescedEvents?.() || []) addPt(q);
+  if (drag.pts) addPt(e);
+  drag.b = ptIn(drag.sheet, e);
+  if (drag.tool === 'erase') return rub(drag.b);
+  drag.f ||= requestAnimationFrame(() => { if (drag) { drag.f = 0; preview() } });
+});
+function addPt(e) { const q = ptIn(drag.sheet, e), x = Math.round(q.x * 10), y = Math.round(q.y * 10), P = drag.pts; if (Math.hypot(x - P.at(-2), y - P.at(-1)) >= 7) P.push(x, y) }
+function rub(q) { const h = hitMark(drag.p, q.x, q.y, 4); if (h) { const op = {p: drag.p, id: h[0], a: h[1], b: null}; drag.ops.push(op); apply([op], false) } }
+function current() {
+  const {tool: t, p, a, b} = drag, ws = cur.words[p];
+  if (drag.pts) return {t, p: drag.pts};
+  const box = {x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), X: Math.max(a.x, b.x), Y: Math.max(a.y, b.y)};
+  if (t === 'area') return {t, r: [box]};
+  if (TEXT.has(t) || t === 'read') {
+    if (!ws) return null;
+    if (!ws.length) return t === 'read' ? null : {t, ws: [], r: [{x: box.x, X: box.X, y: a.y - 7, Y: a.y + 7}]}; // scanned page: a straight band
+    const got = pick(ws, a, b); return {t, ws: got, r: toRects(got)};
+  }
+  return null;
+}
+function preview() {
+  const m = current(); if (!m) return; const p = drag.p, old = cur.temp?.p;
+  const [hl, ov] = svgOf({c: m.t === 'read' ? 5 : color, w: width, ...m, t: m.t === 'read' ? 'hl' : m.t});
+  cur.temp = {p, hl, ov};
+  // draw only the moving mark while dragging
+  const s = drag.sheet; for (const [cls, h] of [['hl', hl], ['ov', ov]]) { const g = s.querySelector('.' + cls); let t = g.querySelector('.tmp'); if (!t) { t = document.createElementNS('http://www.w3.org/2000/svg', 'g'); t.setAttribute('class', 'tmp'); g.append(t) } t.innerHTML = h }
+}
+function drop() { const p = cur?.temp?.p; if (cur) cur.temp = null; if (p) drawMarks(p) }
+async function finish(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const g = drag, tap = !g.moved && Date.now() - g.t < 600;
+  if (g.f) cancelAnimationFrame(g.f);
+  if (g.tool === 'erase') { drag = null; if (g.ops.length) { undo.push(g.ops); redo = []; drawUndo() } return }
+  if (g.tool === 'note' && !g.moved) { drag = null; const h = hitMark(g.p, g.a.x, g.a.y); if (h) return openMark(g.p, h[0]); const id = addMark(g.p, {t: 'note', r: [{x: g.a.x - 2, y: g.a.y - 2, X: g.a.x + 18, Y: g.a.y + 18}]}); return openMark(g.p, id, true) }
+  if (!g.moved && !(g.pts && !g.touch && g.tool === 'pen')) { drag = null; drop(); if (tap) { const h = hitMark(g.p, g.a.x, g.a.y, g.touch ? 6 : 3); if (h) openMark(g.p, h[0]) } return }
+  if (g.tool === 'pan' || g.tool === 'tap' || g.tool === 'note') { drag = null; return }
+  if (!cur.words[g.p] && !g.pts && g.tool !== 'area') { await getWords(g.p); if (drag !== g) return }
+  const m = current(); drag = null; cur.temp = null; if (!m) return drop();
+  if (g.tool === 'read') { if (!m.ws.length) return drop(); sel = {p: g.p, ws: m.ws, r: m.r}; preview2(); return openSel() }
+  if (m.t === 'area') { const r = m.r[0]; if (r.X - r.x > 4 && r.Y - r.y > 4) addMark(g.p, m); else drawMarks(g.p); return }
+  if (m.pts || m.p) return void addMark(g.p, m);
+  if (m.r.length && (m.ws.length || m.r[0].X - m.r[0].x > 5)) addText(g.p, m.t, m.ws, m.r); else drawMarks(g.p);
+}
+function preview2() { const [hl] = svgOf({t: 'hl', c: 5, r: sel.r}); cur.temp = {p: sel.p, hl, ov: ''}; drawMarks(sel.p); nativeSel(sel.p, sel.ws) }
+function clearSel() { if (sel) { sel = null; drop(); getSelection().removeAllRanges() } }
+stage.addEventListener('pointerup', finish);
+function cancelDrag() { if (!drag) return; const g = drag; drag = null; if (g.ops.length) { undo.push(g.ops); drawUndo() } if (cur) { cur.temp = null; drawMarks(g.p) } }
+stage.addEventListener('pointercancel', e => { if (drag?.id === e.pointerId) cancelDrag() });
+
+/* touch: Pencil and marking fingers must not scroll; two fingers pan and zoom */
+const mid = t => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2, Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)];
+const stylus = t => t.touchType === 'stylus';
+stage.addEventListener('touchstart', e => {
+  const T = [...e.touches], pen = T.some(stylus);
+  if (T.length === 2 && !pen && e.cancelable) { e.preventDefault(); cancelDrag(); const [x, y, d] = mid(T); pinch = {x, y, d, z: zoom}; return }
+  if (e.cancelable && (pen || (drag && drag.tool !== 'tap' && drag.tool !== 'pan'))) e.preventDefault();
+}, {passive: false});
+let pinchF;
+stage.addEventListener('touchmove', e => {
+  if (pinch && e.touches.length >= 2) {
+    if (e.cancelable) e.preventDefault(); const [x, y, d] = mid(e.touches); pinch.n = [x, y, d];
+    pinchF ||= requestAnimationFrame(() => { pinchF = 0; if (!pinch) return; const [x, y, d] = pinch.n; stage.scrollLeft -= x - pinch.x; stage.scrollTop -= y - pinch.y; pinch.x = x; pinch.y = y; const z = pinch.z * d / pinch.d; if (Math.abs(z / zoom - 1) > .01) setZoom(z, x, y) });
+  } else if (drag && drag.tool !== 'tap' && e.cancelable) e.preventDefault();
+}, {passive: false});
+const endPinch = e => { if (pinch && e.touches.length < 2) { pinch = null; keepZoom() } };
+stage.addEventListener('touchend', endPinch); stage.addEventListener('touchcancel', endPinch);
+stage.addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); userZoom(zoom * Math.exp(-clamp(e.deltaY, -60, 60) * .008), e.clientX, e.clientY) } }, {passive: false});
+let gz = 0;
+stage.addEventListener('gesturestart', e => { e.preventDefault(); gz = pinch ? 0 : zoom });
+stage.addEventListener('gesturechange', e => { e.preventDefault(); if (gz && !pinch) userZoom(gz * e.scale, e.clientX, e.clientY) });
+stage.addEventListener('contextmenu', e => e.preventDefault());
+
+/* ---------- pop-ups ---------- */
+let popAt = null, popEnd = null;
+const dots = c => COLORS.map((k, i) => `<button class="dot" data-c="${i}" style="--c:${k.h}" aria-label="${esc(names[i])}" aria-pressed="${i === c}"></button>`).join('');
+const icon = (t, c) => `<svg viewBox="0 0 28 28" style="--c:${COLORS[c].h};--l:${COLORS[c].l}">${TOOLS[t][1]}</svg>`;
+const kinds = (t, c) => [...TEXT].map(k => `<button data-k="${k}" aria-label="${TOOLS[k][0]}" aria-pressed="${k === t}">${icon(k, c)}</button>`).join('');
+function placePop() {
+  if (!popAt || !cur) return; const s = cur.sheets[popAt.p].getBoundingClientRect(), P = $('pop'), b = popAt.b, w = P.offsetWidth, h = P.offsetHeight, top = $('body').getBoundingClientRect().top + 6;
+  let y = s.top + b.Y * zoom + 12; if (y + h > innerHeight - 8) y = s.top + b.y * zoom - h - 12;
+  P.style.left = clamp(s.left + b.x * zoom, 8, innerWidth - w - 8) + 'px'; P.style.top = clamp(y, top, Math.max(top, innerHeight - h - 8)) + 'px';
+}
+function closePop() { if ($('pop').hidden) return; const f = popEnd; popEnd = null; f?.(); $('pop').hidden = true; popAt = null }
+async function copy(t) { try { await navigator.clipboard.writeText(t); toast('Copied', 1500) } catch { toast('Copying is blocked here. Allow clipboard access and try again.') } }
+async function copyText(all) {
+  const me = cur; if (all) await allText(me); else await getWords(me.page); if (cur !== me) return;
+  const pages = all ? me.d.pages : 1, first = all ? 1 : me.page; let out = me.d.name;
+  for (let n = first; n < first + pages; n++) out += `\n\nPage ${n}\n${me.text[n] || '(image only)'}`;
+  copy(out);
+}
+function openSel() {
+  const P = $('pop'); P.innerHTML = `<div class="row">${dots(-1)}</div><div class="row">${kinds('', color)}<button data-a="copy">Copy</button></div>`;
+  P.hidden = false; const R = sel.r; popAt = {p: sel.p, b: {x: R[0].x, y: Math.min(...R.map(r => r.y)), Y: Math.max(...R.map(r => r.Y))}}; placePop();
+  P.onclick = e => {
+    const b = e.target.closest('button'); if (!b || !sel) return; const s = sel;
+    if (b.dataset.a) copy(toText(s.ws)); else { const c = b.dataset.c ? +b.dataset.c : color; cur.temp = null; addText(s.p, b.dataset.k || 'hl', s.ws, s.r, c) }
+    closePop(); clearSel();
+  };
+}
+function openMark(p, id, focus) {
+  closePop(); const find = () => cur.s.marks(p).find(x => x[0] === id)?.[1]; const m0 = find(); if (!m0) return;
+  const P = $('pop'), before = keep(m0); let t = null;
+  const draw = () => { const m = find(); P.querySelector('#popR').innerHTML = `<div class="row">${dots(num(m.c))}</div>` + (TEXT.has(m.t) ? `<div class="row">${kinds(m.t, num(m.c))}</div>` : '') };
+  P.innerHTML = `<div id="popR"></div><textarea id="popN" placeholder="Add a note" aria-label="Note">${esc(m0.n)}</textarea><div class="row">${m0.s ? '<button data-a="copy">Copy text</button>' : '<span></span>'}<button data-a="del">Delete</button><button data-a="ok">Done</button></div>`;
+  draw(); P.hidden = false; const b = bounds(m0); popAt = {p, b}; placePop();
+  const saveNote = hist => { clearTimeout(t); t = null; const m = find(), v = P.querySelector('#popN').value; if (!m) return; if (v !== (m.n || '')) apply([{p, id, a: m, b: {...m, n: v}}], false); if (hist && v !== before.n) { undo.push([{p, id, a: {...m, n: before.n}, b: {...m, n: v}}]); redo = []; drawUndo() } };
+  P.querySelector('#popN').oninput = () => { clearTimeout(t); t = setTimeout(() => saveNote(false), 700) };
+  popEnd = () => { saveNote(true); const m = find(); if (m?.t === 'note' && !m.n && focus) apply([{p, id, a: m, b: null}], false) };
+  if (focus) P.querySelector('#popN').focus();
+  P.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return; const m = find(); if (!m) return closePop();
+    if (b.dataset.a === 'copy') return copy(m.s);
+    if (b.dataset.a === 'ok') return closePop();
+    if (b.dataset.a === 'del') { popEnd = null; clearTimeout(t); closePop(); return apply([{p, id, a: m, b: null}]) }
+    apply([{p, id, a: m, b: {...m, ...(b.dataset.c ? {c: +b.dataset.c} : {t: b.dataset.k})}}]); draw();
+  };
+}
+let menuDo = null;
+function openMenu(btn, html, run) {
+  const M = $('menu'); M.innerHTML = html; M.hidden = false; menuDo = run; const r = btn.getBoundingClientRect();
+  M.style.left = clamp(r.right - M.offsetWidth, 8, innerWidth - M.offsetWidth - 8) + 'px'; M.style.top = clamp(r.bottom + 6, 8, Math.max(8, innerHeight - M.offsetHeight - 8)) + 'px';
+}
+function closeMenu() { $('menu').hidden = true; $('more').setAttribute('aria-expanded', false) }
+$('menu').onclick = e => { const b = e.target.closest('[data-a]'); if (b && b.tagName === 'BUTTON') menuDo(b.dataset.a) };
+$('menu').onchange = e => { fingers = e.target.checked; local.set('fingers', fingers) };
+document.addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.target.closest('#menu,#more,.more')) closeMenu(); if (!$('pop').hidden && !e.target.closest('#pop,#stage')) { closePop(); clearSel() } });
+
+/* ---------- toolbar ---------- */
+function drawTools() {
+  const at = $('tools').scrollLeft;
+  const c = COLORS[color], v = `--c:${c.h};--l:${c.l}`, sized = ['ul', 'sq', 'st', 'bx', 'pen', 'brush'].includes(tool);
+  $('tools').innerHTML = Object.entries(TOOLS).map(([k, t]) => `<button class="t" data-tool="${k}" style="${v}" aria-pressed="${k === tool}" aria-label="${t[0]}" title="${t[0]} (${t[2]})"><svg viewBox="0 0 28 28">${t[1]}</svg><span>${t[0]}</span></button>`).join('')
+    + '<i></i>' + COLORS.map((k, i) => `<button class="c" data-color="${i}" style="--c:${tool === 'pen' || (sized && tool !== 'brush') ? k.l : k.h}" aria-pressed="${i === color}" aria-label="${esc(names[i])}" title="${esc(names[i])} (${i + 1})"></button>`).join('')
+    + `<i></i><button class="w" id="thick" style="--s:${[3, 6, 11][width]}px" aria-label="Thickness: ${['thin', 'medium', 'thick'][width]}. Press to change" title="Thickness" ${sized ? '' : 'disabled'}></button>`;
+  $('tools').scrollLeft = at; stage.dataset.tool = tool; drawUndo();
+}
+const drawUndo = () => { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length };
+function setTool(o) { if (o.tool) tool = o.tool; if (o.color != null) { color = o.color; if (tool === 'read' || tool === 'erase') tool = 'hl' } if (o.width != null) width = o.width; closePop(); clearSel(); local.set('tool', {tool, color, width}); drawTools() }
+$('tools').onclick = e => { const b = e.target.closest('button'); if (!b) return; const d = b.dataset; setTool({tool: d.tool, color: d.color == null ? null : +d.color, width: b.id === 'thick' ? (width + 1) % 3 : null}) };
+$('undo').onclick = () => step(undo, redo); $('redo').onclick = () => step(redo, undo);
+$('back').onclick = () => go('');
+$('zoomI').onclick = () => userZoom(zoom * 1.2); $('zoomO').onclick = () => userZoom(zoom / 1.2);
+$('pgN').onfocus = e => e.target.select();
+$('pgN').onchange = e => { const n = parseInt(e.target.value); if (n) jump(clamp(n, 1, cur.d.pages)); $('pgN').value = cur.page; e.target.blur() };
+$('pgN').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
+const setPaper = p => { pagesEl.className = p === 'plain' ? '' : p; local.set('paper', p) };
+$('more').onclick = () => {
+  if (!$('menu').hidden) return closeMenu(); closePop(); $('more').setAttribute('aria-expanded', true); const p = local.get('paper', 'plain');
+  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label>${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}`, a => {
+    if (a === 'in' || a === 'out') return userZoom(a === 'in' ? zoom * 1.2 : zoom / 1.2);
+    closeMenu(); if (a === 'fit') { userZoom(fitWidth()); centre() } else if (a === 'save') exportPdf(); else if (a === 'tp' || a === 'ta') copyText(a === 'ta'); else setPaper(a);
+  });
+};
+
+/* ---------- side panel ---------- */
+let tab = 'marks', off = new Set(), panelT;
+const panelSoon = () => { if ($('panel').hidden) return; clearTimeout(panelT); panelT = setTimeout(listMarks, 250) };
+$('side').onclick = () => { const h = $('panel').hidden = !$('panel').hidden; $('side').setAttribute('aria-expanded', !h); if (!h) showTab(tab); draw() };
+function showTab(t) { tab = t; for (const b of $('tabs').children) b.setAttribute('aria-selected', b.dataset.tab === t); for (const k of ['marks', 'find', 'toc']) $('p-' + k).hidden = k !== t; if (t === 'marks') listMarks(); if (t === 'toc') listToc() }
+$('tabs').onclick = e => { const t = e.target.dataset.tab; if (t) { showTab(t); if (t === 'find') $('find').focus() } };
+function fillPanel() { $('find').value = ''; $('findS').textContent = ''; $('flist').innerHTML = ''; $('p-toc').innerHTML = ''; off.clear(); drawKey(); if (!$('panel').hidden) showTab(tab) }
+function drawKey() { $('key').innerHTML = COLORS.map((c, i) => `<div><button class="dot" data-off="${i}" style="--c:${c.h}" aria-pressed="${!off.has(i)}" aria-label="Show ${esc(names[i])} marks"></button><input id="key${i}" value="${esc(names[i])}" maxlength="40" aria-label="What ${c.n.toLowerCase()} means"><output id="cnt${i}"></output></div>`).join('') }
+$('key').onclick = e => { const i = e.target.dataset.off; if (i == null) return; off.has(+i) ? off.delete(+i) : off.add(+i); e.target.setAttribute('aria-pressed', !off.has(+i)); listMarks() };
+$('key').onchange = async e => { const i = +e.target.id.slice(3); names[i] = e.target.value.trim() || COLORS[i].n; e.target.value = names[i]; drawTools(); try { await db.doc('settings/key').set({names: [...names]}) } catch { toast('The color name was not saved. Try again.') } };
+const ofPage = p => cur.s.marks(p).filter(([, m]) => !off.has(num(m.c)));
+const top = m => bounds(m)?.y ?? 0;
+function listMarks() {
+  if (!cur) return; const cnt = Array(7).fill(0); let html = '';
+  for (const p of cur.s.pages()) {
+    for (const [, m] of cur.s.marks(p)) cnt[num(m.c)]++;
+    const all = ofPage(p).sort((a, b) => top(a[1]) - top(b[1])); if (!all.length) continue;
+    const ink = all.filter(([, m]) => m.p && !m.n).length; html += `<h3>Page ${p}</h3>`;
+    for (const [id, m] of all) {
+      if (m.p && !m.n) continue; const c = COLORS[num(m.c)] || COLORS[0], s = esc(m.s || ({area: 'Shaded area', note: 'Note', pen: 'Pen drawing', brush: 'Marker'})[m.t] || 'Marked band');
+      const tag = m.t === 'st' ? 's' : ['ul', 'sq', 'bx'].includes(m.t) ? 'u' : 'mark';
+      html += `<button class="item" data-p="${p}" data-id="${esc(id)}" style="--c:${tag === 'mark' ? c.h : c.l}"><${tag}>${s}</${tag}>${m.n ? `<em>${esc(m.n)}</em>` : ''}</button>`;
+    }
+    if (ink) html += `<button class="item" data-p="${p}"><small>${ink} drawn stroke${ink > 1 ? 's' : ''}</small></button>`;
+  }
+  $('mlist').innerHTML = html || '<p class="none">Nothing marked yet. Pick a tool above and drag across some text.</p>'; $('copyAll').hidden = !html;
+  cnt.forEach((n, i) => { const o = $('cnt' + i); if (o) o.textContent = n || '' });
+}
+$('mlist').onclick = e => { const b = e.target.closest('.item'); if (!b) return; const p = +b.dataset.p, m = cur.s.marks(p).find(x => x[0] === b.dataset.id)?.[1]; jump(p, m ? Math.max(0, top(m) - 90) : 0); if (innerWidth <= 860) $('side').click(); if (m) setTimeout(() => openMark(p, b.dataset.id), 60) };
+$('copyAll').onclick = () => {
+  let out = cur.d.name + '\n';
+  for (const p of cur.s.pages()) { const L = ofPage(p).filter(([, m]) => m.s || m.n).sort((a, b) => top(a[1]) - top(b[1])); if (L.length) out += `\nPage ${p}\n` + L.map(([, m]) => `- [${names[num(m.c)]}] ${m.s || ''}${m.n ? `${m.s ? '\n  Note: ' : 'Note: '}${m.n}` : ''}`).join('\n') + '\n' }
+  copy(out);
+};
+let findT, findN = 0;
+$('find').oninput = () => { clearTimeout(findT); findT = setTimeout(runFind, 300) };
+async function runFind() {
+  const q = $('find').value.trim().toLowerCase().replace(/\s+/g, ' '), n = ++findN, me = cur; $('flist').innerHTML = ''; $('findS').textContent = '';
+  if (q.length < 2) return; let hits = 0, html = '';
+  for (let p = 1; p <= me.d.pages; p++) {
+    const ws = await getWords(p); if (n !== findN || cur !== me) return;
+    let text = ''; const at = []; ws.forEach((w, i) => { if (i && ws[i - 1].g !== w.g) text += ' '; at.push(text.length); text += w.s });
+    const low = text.toLowerCase(); let k = -1;
+    while (hits < 200 && low.length === text.length && (k = low.indexOf(q, k + 1)) >= 0) {
+      let a = at.findIndex((s, i) => s + ws[i].s.length > k), b = a; while (b + 1 < at.length && at[b + 1] < k + q.length) b++;
+      hits++; html += `<button class="item" data-p="${p}" data-a="${a}" data-b="${b}" style="--c:${COLORS[0].h}"><small>Page ${p}</small><br>${esc((k > 40 ? '…' : '') + text.slice(Math.max(0, k - 40), k))}<mark>${esc(text.slice(k, k + q.length))}</mark>${esc(text.slice(k + q.length, k + q.length + 50))}</button>`;
+    }
+    if (p % 10 === 0 || p === me.d.pages) { $('flist').innerHTML = html; $('findS').textContent = p < me.d.pages ? `Searching page ${p} of ${me.d.pages}` : hits ? `${hits >= 200 ? 'First 200' : hits} match${hits > 1 ? 'es' : ''}` : 'No matches. Scanned pages have no searchable text.' }
+    if (hits >= 200) { p = me.d.pages - 1 }
+  }
+}
+$('flist').onclick = e => { const b = e.target.closest('.item'); if (!b) return; const p = +b.dataset.p, ws = cur.words[p].slice(+b.dataset.a, +b.dataset.b + 1), r = toRects(ws); if (innerWidth <= 860) $('side').click(); closePop(); clearSel(); jump(p, Math.max(0, r[0].y - 90)); sel = {p, ws, r}; preview2(); openSel() };
+async function listToc() {
+  const me = cur, el = $('p-toc'); if (el.innerHTML || !me?.pdf) return; el.innerHTML = '<p class="none">Reading the contents…</p>';
+  const out = [], walk = (a, d) => { for (const x of a) { out.push([x.title, d, x.dest]); if (x.items?.length && d < 4) walk(x.items, d + 1) } };
+  walk(await me.pdf.getOutline().catch(() => null) || [], 0); if (cur !== me) return;
+  el.innerHTML = out.length ? out.map(([t, d], i) => `<button class="item" data-i="${i}" style="padding-left:${10 + d * 16}px">${esc(t)}</button>`).join('') : '<p class="none">This PDF has no table of contents built in.</p>';
+  el.onclick = async e => { const b = e.target.closest('.item'); if (!b) return; try { let d = out[b.dataset.i][2]; if (typeof d === 'string') d = await me.pdf.getDestination(d); const p = typeof d[0] === 'number' ? d[0] : await me.pdf.getPageIndex(d[0]); if (innerWidth <= 860) $('side').click(); jump(p + 1) } catch { toast('That entry does not point to a page.') } };
+}
+
+/* ---------- download a copy with the marks drawn in ---------- */
+async function exportPdf() {
+  const me = cur; toast('Preparing your copy…', 60000);
+  try {
+    if (!window.PDFLib) await script('lib/pdf-lib.min.js');
+    const L = PDFLib, doc = await L.PDFDocument.load(await me.pdf.getData()), rgb = h => L.rgb(...[1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255));
+    for (const p of me.s.pages()) {
+      const pg = doc.getPage(p - 1), v = (await me.pdf.getPage(p)).getViewport({scale: 1}), at = (x, y) => v.convertToPdfPoint(x, y);
+      const path = pts => pts.map(([x, y], i) => { const [a, b] = at(x, y); return `${i ? 'L' : 'M'}${a.toFixed(2)} ${(-b).toFixed(2)}` }).join('');
+      const stroke = (pts, col, w, o = {}) => pg.drawSvgPath(path(pts), {x: 0, y: 0, borderColor: rgb(col), borderWidth: w, borderLineCap: L.LineCapStyle.Round, ...o});
+      const fill = (r, col, o = 1) => { const [a, b] = at(r.x, r.y), [c, d] = at(r.X, r.Y); pg.drawRectangle({x: Math.min(a, c), y: Math.min(b, d), width: Math.abs(a - c), height: Math.abs(b - d), color: rgb(col), opacity: o, blendMode: L.BlendMode.Multiply}) };
+      const frame = r => [[r.x, r.y], [r.X, r.y], [r.X, r.Y], [r.x, r.Y], [r.x, r.y]];
+      for (const [, m] of me.s.marks(p)) {
+        const c = COLORS[num(m.c)] || COLORS[0], w = clamp(num(m.w), 0, 2);
+        if (m.p) { const q = []; for (let i = 0; i < m.p.length; i += 2) q.push([m.p[i] / 10, m.p[i + 1] / 10]); if (q.length < 2) q.push([q[0][0] + .1, q[0][1]]); m.t === 'brush' ? stroke(q, c.h, BRUSH[w], {blendMode: L.BlendMode.Multiply}) : stroke(q, c.l, PEN[w]) }
+        else for (const r of rects(m)) {
+          if (m.t === 'hl') fill({...r, x: r.x - 1, X: r.X + 1}, c.h);
+          if (m.t === 'area') { fill(r, c.h, .7); stroke(frame(r), c.l, 1) }
+          if (m.t === 'ul') stroke([[r.x, r.Y + .6], [r.X, r.Y + .6]], c.l, LINE[w]);
+          if (m.t === 'st') { const y = r.y + (r.Y - r.y) * .56; stroke([[r.x, y], [r.X, y]], c.l, LINE[w]) }
+          if (m.t === 'bx') stroke(frame({x: r.x - 2, y: r.y - .5, X: r.X + 2, Y: r.Y + .5}), c.l, LINE[w]);
+          if (m.t === 'sq') { const q = []; for (let x = r.x; x <= r.X; x += .75) q.push([x, r.Y + 1.2 + Math.sin((x - r.x) / 3 * Math.PI) * 1.3]); stroke(q, c.l, LINE[w] * .8) }
+        }
+        if (m.n) { const b = bounds(m), [x, y] = at(m.t === 'note' ? b.x : b.X + 1, m.t === 'note' ? b.y : b.y - 5), k = rgb(c.h); pg.node.addAnnot(doc.context.register(doc.context.obj({Type: 'Annot', Subtype: 'Text', Rect: [x, y - 20, x + 20, y], Contents: L.PDFHexString.fromText(m.n), Name: 'Comment', C: [k.red, k.green, k.blue], F: 4}))) }
+      }
+    }
+    const data = new Blob([await doc.save()], {type: 'application/pdf'});
+    $('toast').hidden = true;
+    await downloads.save({filename: me.d.name.replace(/[\\/:*?"<>|#&]+/g, ' ').trim() + ' - marked.pdf', data});
+  } catch (e) { $('toast').hidden = true; if (e?.code !== 'declined') toast(/encrypt/i.test(e?.message || '') ? 'This PDF is protected against editing, so a marked copy cannot be made.' : 'The copy could not be saved here. Try again, or use a laptop browser.', 6000) }
+}
+
+/* ---------- keys, files, start ---------- */
+addEventListener('keydown', e => {
+  if (!cur || /INPUT|TEXTAREA/.test(e.target.tagName) || $('dlg').open) { if (e.key === 'Escape') closePop(); return }
+  const k = e.key.toLowerCase();
+  if (e.metaKey || e.ctrlKey) {
+    if (k === 'z') { e.preventDefault(); e.shiftKey ? step(redo, undo) : step(undo, redo) } else if (k === 'y') { e.preventDefault(); step(redo, undo) }
+    else if (k === 'f') { e.preventDefault(); if ($('panel').hidden) $('side').click(); showTab('find'); $('find').focus() }
+    else if (k === 'c' && sel) copy(toText(sel.ws)); else if (k === '=' || k === '+') { e.preventDefault(); userZoom(zoom * 1.2) } else if (k === '-') { e.preventDefault(); userZoom(zoom / 1.2) }
+    return;
+  }
+  if (e.key === 'Escape') { closePop(); clearSel(); closeMenu(); setTool({tool: 'read'}) }
+  else if (k >= '1' && k <= '7') setTool({color: k - 1});
+  else if (k === 'arrowright') jump(Math.min(cur.page + 1, cur.d.pages)); else if (k === 'arrowleft') jump(Math.max(cur.page - 1, 1));
+  else { const t = Object.keys(TOOLS).find(t => TOOLS[t][2].toLowerCase() === k); if (t) setTool({tool: t}) }
+});
+if (LOCAL) {
+  $('bakAll').onclick = () => saveBackup(library); $('bakOpen').onclick = () => $('bfile').click();
+  $('bfile').onchange = async e => { const f = [...e.target.files]; e.target.value = ''; for (const x of f) await openBackup(x) };
+  const ios = /iPad|iPhone/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  $('ios').hidden = !ios || matchMedia('(display-mode:standalone)').matches || !!navigator.standalone;
+}
+$('add').onclick = () => $('file').click();
+$('file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addFiles(f) };
+$('q').oninput = drawLibrary;
+$('cards').onclick = e => { const o = e.target.closest('[data-open]'), m = e.target.closest('[data-more]'); if (o) go(o.dataset.open); if (m) libraryMenu(m, m.dataset.more) };
+addEventListener('dragover', e => { e.preventDefault(); if (!cur) document.body.classList.add('over') });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('over') });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('over'); const f = [...(e.dataTransfer?.files || [])]; if (f.length) { if (cur) go(''); addFiles(f) } });
+addEventListener('popstate', () => route()); addEventListener('hashchange', () => route());
+addEventListener('pagehide', () => { closePop(); sendMeta() });
+document.addEventListener('visibilitychange', () => { if (document.hidden && cur) { sendMeta(); for (const p in cur.s.pend) cur.s.flush(+p) } });
+let rs; addEventListener('resize', () => { closeMenu(); clearTimeout(rs); rs = setTimeout(draw, 150) });
+
+async function start(state) {
+  const T = local.get('tool', {}); if (TOOLS[T.tool]) tool = T.tool; color = clamp(num(T.color), 0, 6); width = clamp(num(T.width ?? 1), 0, 2);
+  setPaper(local.get('paper', 'plain'));
+  const slow = setTimeout(() => { $('wait').textContent = 'This is taking longer than usual. Check your connection; your library will appear as soon as it answers.' }, 10000);
+  const use = n => window.claude?.use ? claude.use(n).catch(() => null) : Promise.resolve(null);
+  use('downloads').then(d => downloads = d);
+  [db, assets] = await Promise.all([use('db'), use('assets')]);
+  if (!db) { clearTimeout(slow); $('wait').textContent = LOCAL ? 'This browser is not letting the page keep files, so PDFs cannot be saved here. Private windows often do this; try a normal window.' : 'Your library cannot be reached from here. Open this page on claude.ai while signed in to your account.'; return }
+  $('add').disabled = !assets; if (assets) showRoom(); else $('add').hidden = true;
+  let first = true;
+  db.collection('docs').onSnapshot(s => {
+    library = s.docs.map(d => ({...d.data(), id: d.id})).filter(d => okId(d.asset) && Array.isArray(d.sizes)).map(d => ({...d, name: String(d.name || 'Untitled'), pages: num(d.pages)})).sort((a, b) => num(b.opened) - num(a.opened));
+    if (first && s.metadata.fromCache && !library.length) return;
+    if (first) {
+      first = false; clearTimeout(slow); drawLibrary();
+      for (const id in backup) if (!sessions.has(id) && location.hash !== '#' + id) { if (library.some(d => d.id === id)) { const x = new Session(id); x.closed = true } }
+      if (!location.hash && state?.doc) history.replaceState(null, '', '#' + state.doc);
+      route(state?.doc === location.hash.slice(1) ? state : null);
+    } else if (!cur) drawLibrary();
+    else { const d = library.find(x => x.id === cur.id); if (d) { cur.d = {...cur.d, name: d.name}; $('name').textContent = d.name } else if (!s.metadata.fromCache) { toast('This PDF was deleted on another device.'); go('') } }
+  }, () => { clearTimeout(slow); $('wait').hidden = false; $('wait').textContent = 'The connection to your library was lost. Reload the page to continue.' });
+  db.doc('settings/key').onSnapshot(s => { const n = s.exists && s.data().names; if (Array.isArray(n)) { names = COLORS.map((c, i) => String(n[i] || c.n).slice(0, 40)); if (cur) { drawTools(); if (!$('key').contains(document.activeElement)) { drawKey(); if (!$('panel').hidden) listMarks() } } } }, () => {});
+}
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => cur ? {doc: cur.id, page: cur.page, zoom, dy: cur.sheets[cur.page] ? (stage.scrollTop - cur.sheets[cur.page].offsetTop + 10) / zoom : 0} : {});
+hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
+}
