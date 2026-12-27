@@ -2,11 +2,12 @@
 {
 const $ = s => document.querySelector(s), E = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const KEY = 'history-guide-1', AIKEY = 'history-guide-ai';
-const blank = () => ({cc: [], ccText: '', age: '', sex: '', set: 'admission', a: {}, x: [], said: [], tab: 'start', open: null, g: null, fo: null, lang: 'fil', auto: false, lv: true, only: false, back: null, sk: {}, audit: null, n: 0});
+const blank = () => ({cc: [], ccText: '', age: '', sex: '', set: 'admission', a: {}, x: [], said: [], tab: 'start', open: null, g: null, fo: null, lang: 'fil', auto: false, lv: true, only: false, back: null, sk: {}, cf: {}, audit: null, n: 0});
 const load = k => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } };
 const migrate = s => { for (const a of Object.values(s.a || {})) if (a.o) { a.c = [a.o, a.c].filter(Boolean).join('. '); delete a.o } return s }; // answers saved by the first version
-let S = migrate(Object.assign(blank(), load(KEY))), ai = null, aiKey = load(AIKEY) || '', busy = false, claudePage = !!window.claude?.use, settled = !claudePage;
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)) } catch {} };
+const DEV = load('history-guide-dev') || Math.random().toString(36).slice(2, 12), theirs = new Map(); try { localStorage.setItem('history-guide-dev', JSON.stringify(DEV)) } catch {}
+let db = null, S = migrate(Object.assign(blank(), load(KEY))), ai = null, aiKey = load(AIKEY) || '', busy = false, claudePage = !!window.claude?.use, settled = !claudePage;
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)) } catch {} if (S.sh) soon() };
 
 /* ---------- reading answers: v is the choice or text, c is what the patient said, u is "does not know" ---------- */
 const DAY = {minutes: 1 / 1440, hours: 1 / 24, days: 1, weeks: 7, months: 30.4, years: 365};
@@ -38,7 +39,7 @@ const who = q('who', 'who', 'Sino po sa pamilya?', 'Which relative?', 'many', ['
 const Q4 = {i: setQ('i.', ILL, () => [YR, ...CARE]), k: setQ('k.', CHILD, () => [q('d', 'details', 'Ilang taon po kayo noon, at doktor po ba ang nagsabi?', 'How old were you, and did a doctor diagnose it?')]),
   v: setQ('v.', VAX, k => [q('d', 'details', VAX[k][2], 'When, and how many doses?')]), f: setQ('f.', FAM, k => ['heart', 'sudden', 'stroke', 'cancer'].includes(k) ? [who, famAge] : [who])};
 const risks = () => new Set(S.cc.flatMap(k => M(k).risk));
-const extras = tab => S.x.filter(x => x.tab === tab).map(x => x.ref ? {...symQ(x.ref), from: x.from} : {...x, ty: x.ty === 'yn' ? 'yn' : 'text', fu: []}).filter((x, i, l) => l.findIndex(y => y.id === x.id) === i);
+const extras = tab => S.x.filter(x => x.tab === tab).map(x => x.ref ? {...symQ(x.ref), from: x.from, dev: x.dev} : {...x, ty: x.ty === 'yn' ? 'yn' : 'text', fu: []}).filter((x, i, l) => l.findIndex(y => y.id === x.id) === i);
 const DEP = {'x.smoke': ['x.sticks', 'x.smyrs', 'x.smquit'], 'x.alcohol': ['x.alcamt', 'x.cage'], 'o.g': ['o.tpal', 'o.preg'], 'o.status': []};
 
 function hpiGroups() {
@@ -189,14 +190,15 @@ const lines2 = x => { const a = S.lang === 'fil' && x.fil ? x.fil : x.en || x.fi
 const live = () => ai || aiKey;
 function card(x) {
   const [a, b] = lines2(x), because = x.sub ? `They said yes to ${x.sub}` : x.from ? (/^gap check/.test(x.from) ? `Found in ${x.from}` : `Follow-up on ${x.from}`) : '', id = E(x.id);
-  return `<section class="card" id="open">${x.flag ? '<p class="rf">Red flag</p>' : ''}<h2 tabindex="-1">${E(a)}</h2>${b ? `<p class="alt">${E(b)}</p>` : ''}${because ? `<p class="bc">${E(because)}</p>` : ''}${control(x)}${x.ty === 'text' ? '' : writeBox(x.id, 'What the patient said')}<div class="more"><button type="button" data-act="unsure" data-id="${id}" aria-pressed="${!!S.a[x.id]?.u}">Patient doesn’t know</button>${live() && !(S.lv && S.tab !== 'ident') ? `<button type="button" data-act="aiq" data-id="${id}">Ask AI about this</button>` : ''}${x.why ? `<details><summary>Why ask this</summary><p>${E(x.why)}</p></details>` : ''}</div></section>`;
+  return `<section class="card" id="open">${x.flag ? '<p class="rf">Red flag</p>' : ''}<h2 tabindex="-1">${E(a)}</h2>${b ? `<p class="alt">${E(b)}</p>` : ''}${because ? `<p class="bc">${E(because)}</p>` : ''}${clash(x)}${control(x)}${x.ty === 'text' ? '' : writeBox(x.id, 'What the patient said')}<div class="more"><button type="button" data-act="unsure" data-id="${id}" aria-pressed="${!!S.a[x.id]?.u}">Patient doesn’t know</button>${live() && !(S.lv && S.tab !== 'ident') ? `<button type="button" data-act="aiq" data-id="${id}">Ask AI about this</button>` : ''}${x.why ? `<details><summary>Why ask this</summary><p>${E(x.why)}</p></details>` : ''}</div></section>`;
 }
+const clash = x => { const o = S.cf[x.id]; if (!o) return ''; const mine = S.a[x.id]; let t = 'no answer'; try { const a = JSON.parse(o.val); if (a) { S.a[x.id] = a; t = val(x) || t } } catch {} if (mine) S.a[x.id] = mine; else delete S.a[x.id]; return `<div class="clash"><p><b>Two different answers.</b> ${E(o.name || 'Someone')} wrote: ${E(t)}</p><div class="seg"><button type="button" data-act="clash" data-id="${E(x.id)}" data-v="1">Use this one</button><button type="button" data-act="clash" data-id="${E(x.id)}" data-v="">Keep the current answer</button></div></div>` };
 const row = x => `<button type="button" class="row${x.sub ? ' sub' : ''}" data-act="open" data-id="${E(x.id)}"><span>${E(answered(x.id) ? cap(x.l) : lines2(x)[0])}</span>${answered(x.id) ? `<b>${E(cap(val(x)))}</b>` : x.flag ? '<span class="rf">Red flag</span>' : ''}</button>`;
 function gridRow(x, all, plain) {
   const v = S.a[x.id]?.v, subs = all.filter(f => f.sub && f.id.startsWith(x.id + '.')), id = E(x.id), miss = open_(subs).length, on = S.fo === x.id;
   const box = on ? `<div class="in">${x.why && !/^Asked/.test(x.why) ? `<p class="alt">${E(x.why)}</p>` : ''}${writeBox(x.id, 'What the patient said')}${subs.map(f => `<div class="f"><h3>${E(lines2(f)[0])}</h3>${control(f, 1)}</div>`).join('')}<div class="more">${btn('g', x.id, 'unsure', 'Patient doesn’t know', v === 'unsure')}</div><button type="button" class="ok" data-act="fold" data-id="${id}">Done</button></div>`
     : v === 'yes' || v === 'unsure' || note(x.id) ? `<button type="button" class="sum" data-act="wr" data-id="${id}">${E(v === 'unsure' ? 'Patient unsure' + paren(x.id) : cap(detail(x)) || 'Add details')}${miss && detail(x) ? ` <u>${miss} more to ask</u>` : ''}</button>` : '';
-  return `<div class="q" id="q-${id}"><button type="button" class="qt" data-act="wr" data-id="${id}" aria-expanded="${on}"><span>${E(lines2(x)[0])}</span><small>${E(cap(x.l))}${x.flag && !plain ? ' <span class="rf">Red flag</span>' : ''} <u>Note</u></small></button><div class="t2" role="group" aria-label="${E(x.l)}">${btn('g', x.id, 'yes', 'Yes', v === 'yes')}${btn('g', x.id, 'no', 'No', v === 'no')}</div>${box}</div>`;
+  return `<div class="q" id="q-${id}"><button type="button" class="qt" data-act="wr" data-id="${id}" aria-expanded="${on}"><span>${E(lines2(x)[0])}</span><small>${E(cap(x.l))}${x.flag && !plain ? ' <span class="rf">Red flag</span>' : ''} <u>Note</u></small></button><div class="t2" role="group" aria-label="${E(x.l)}">${btn('g', x.id, 'yes', 'Yes', v === 'yes')}${btn('g', x.id, 'no', 'No', v === 'no')}</div>${clash(x)}${box}</div>`;
 }
 const TITLE = {ident: 'Identifying data', hpi: 'Present illness', ros: 'Review of systems', past: 'Past history', ob: 'OB-GYN history', fam: 'Family history', soc: 'Personal and social history'};
 const name = (s, g) => cap(g.t) || TITLE[s.id];
@@ -216,13 +218,14 @@ function drawStart() {
   <div><span class="l">Cover</span><div class="seg">${btn('cover', 'only', '1', 'HPI only', S.only)}${btn('cover', 'only', '', 'Full history', !S.only)}</div></div>
   <div><span class="l">Seen in</span>${seg('set', [['admission', 'Ward or ER'], ['consult', 'Clinic']])}</div>
   ${Object.keys(S.a).length || S.ccText ? '<button type="button" class="link" data-act="new">Clear and start a new patient</button>' : ''}
-  <p class="fine">Saved on this device. When live AI is on, age, sex and answers are also sent to the AI. Use initials, never full names. A study aid: it does not diagnose.</p></section>`;
+  ${drawShare()}
+  <p class="fine">Saved on this device${db ? ', and with your groupmates if you share it' : ''}. When live AI is on, age, sex and answers are also sent to the AI. Use initials, never full names. A study aid: it does not diagnose.</p></section>`;
 }
 function drawCheck(secs) {
   const seen = new Set(), it = secs.flatMap(s => flat(s).map(x => ({s, x}))).filter(({x}) => !answered(x.id) && !seen.has(x.id) && seen.add(x.id)), us = new Set(), uns = secs.flatMap(s => flat(s).filter(x => (S.a[x.id]?.u || S.a[x.id]?.v === 'unsure') && !us.has(x.id) && us.add(x.id)).map(x => ({s, x})));
   const r = ({s, x}) => `<button type="button" class="row" data-act="jump" data-id="${E(x.id)}" data-v="${s.id}"><span>${E(cap(x.sub ? x.sub + ': ' + x.l : x.l))}</span></button>`, red = it.filter(i => i.x.flag), key = it.filter(i => !i.x.flag && i.x.key), rest = it.filter(i => !i.x.flag && !i.x.key);
   const fold = (t, l) => l.length ? `<details class="fold"><summary><span>${t}</span><span class="n">${l.length}</span></summary>${l.map(r).join('')}</details>` : '';
-  return `<div class="sec"><h1>${red.length ? `<span class="rf">${red.length} red flag${red.length > 1 ? 's' : ''}</span> not asked` : it.length ? 'All red flags asked' : 'Every question is covered'}</h1></div>${red.map(r).join('')}${fold('Matters for this complaint', key)}${fold('Patient was not sure', uns)}${fold('Everything else', rest)}${fold2()}`;
+  return `<div class="sec"><h1>${red.length ? `<span class="rf">${red.length} red flag${red.length > 1 ? 's' : ''}</span> not asked` : it.length ? 'All red flags asked' : 'Every question is covered'}</h1></div>${(l => l.length ? `<details class="fold" open><summary><span class="rf">Two different answers</span><span class="n">${l.length}</span></summary>${l.map(r).join('')}</details>` : '')(secs.flatMap(s => flat(s).filter(x => S.cf[x.id]).map(x => ({s, x}))).filter((o, i, l) => l.findIndex(p => p.x.id === o.x.id) === i))}${red.map(r).join('')}${fold('Matters for this complaint', key)}${fold('Patient was not sure', uns)}${fold('Everything else', rest)}${fold2()}`;
 }
 const fold2 = () => `<details class="fold"><summary><span>Closing lines to say</span></summary><p class="say">Uulitin ko po ang mga sinabi ninyo para masiguro kong tama. Pakitama po ako kung may mali.</p><p class="say">May gusto pa po ba kayong idagdag o itanong? Maraming salamat po.</p></details>`;
 const drawWrite = () => `<div class="sec"><h1>Write-up</h1></div><div class="doc">${docHTML(writeup())}</div>`;
@@ -233,7 +236,7 @@ const enter = g => { S.g = g?.k || null; S.fo = null; S.open = g && !g.grid ? op
 function draw(scroll) {
   save();
   const secs = shown(), work = S.tab !== 'start'; if (work && !['check', 'write'].includes(S.tab) && !secs.some(s => s.id === S.tab)) S.tab = 'hpi';
-  $('#whotext').textContent = [[S.age, S.sex && S.sex[0]].filter(Boolean).join(' '), S.ccText].filter(Boolean).join(', ') || 'New patient';
+  $('#whotext').textContent = [[S.age === 0 ? 'Under 1' : S.age, S.sex && S.sex[0]].filter(Boolean).join(' '), S.ccText].filter(Boolean).join(', ') || 'New patient';
   const x0 = $('#tabs').scrollLeft;
   $('#tabs').innerHTML = [['start', 'Start'], ...secs.map(s => [s.id, s.t]), ['check', 'Check'], ['write', 'Write-up']].map(([id, t]) => `<button type="button" data-act="tab" data-v="${id}" ${S.tab === id ? 'aria-current="true"' : ''}>${t}</button>`).join('');
   $('#tabs').scrollLeft = x0;
@@ -242,7 +245,7 @@ function draw(scroll) {
   const s = secs.find(s => s.id === S.tab); list0 = s ? flat(s) : [];
   $('#main').innerHTML = S.tab === 'start' ? drawStart() : S.tab === 'check' ? drawCheck(secs) : S.tab === 'write' ? drawWrite() : drawSection(s);
   if (S.tab === 'start') hint();
-  bar();
+  bar(); mateBar(); where();
   if (scroll) { scrollTo(0, 0); $('#tabs [aria-current]')?.scrollIntoView({inline: 'center', block: 'nearest'}); const el = $('#open'); if (el) (fine && !el.querySelector('.ctl button') && el.querySelector('textarea,input') || el.querySelector('h2')).focus({preventScroll: true}) }
 }
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches, fine = matchMedia('(pointer:fine)').matches;
@@ -266,7 +269,7 @@ function leave(k) { // go on to whatever follows a part
   const ng = s.groups.slice(i + 1).find(g => open_(g.qs).length); if (ng) { enter(ng); return draw(1) }
   finish();
 }
-const waiting = s => { const g = s?.groups.find(g => g.k === 'ex'); return g ? open_(g.qs).filter(x => !S.sk[x.id]) : [] };
+const waiting = s => { const g = s?.groups.find(g => g.k === 'ex'); return g ? open_(g.qs).filter(x => !S.sk[x.id] && (!x.dev || x.dev === DEV)) : [] }; // a groupmate’s follow-ups stay on the list but do not interrupt you
 const pending = () => { const l = shown(), c = l.find(s => s.id === S.tab), s = [c, ...l.filter(s => s !== c)].find(s => waiting(s).length); return s ? {tab: s.id, q: waiting(s)} : null }; // this section first, then any other
 function finish() { S.g = S.open = S.fo = S.back = null; draw(1); if (S.tab === 'hpi' && live() && S.lv && !(S.audit && !S.audit.n) && (S.rounds || 0) < 6) audit() }
 const go = tab => { S.back = null; S.tab = tab; S.g = S.open = S.fo = null; const s = cur(), g = s?.groups.find(g => open_(g.qs).length); if (g) enter(g); draw(1) };
@@ -301,7 +304,7 @@ function hint() {
 /* Looks for symptoms inside what was written, and queues any that the interview would not otherwise ask */
 function listen(t, from) {
   t = t.toLowerCase(); const have = new Set(flat(sections().find(s => s.id === 'hpi')).map(x => x.id)), out = [];
-  for (const k of Object.keys(SAID)) if (SAID[k].test(t) && fits(k) && !answered('s.' + k) && !selfYes('s.' + k)) { if (!have.has('s.' + k) && !S.x.some(x => x.ref === k)) S.x.push({ref: k, tab: 'hpi', from}); out.push(k) }
+  for (const k of Object.keys(SAID)) if (SAID[k].test(t) && fits(k) && !answered('s.' + k) && !selfYes('s.' + k)) { if (!have.has('s.' + k) && !S.x.some(x => x.ref === k)) S.x.push({ref: k, tab: 'hpi', from, dev: DEV}); out.push(k) }
   return out;
 }
 
@@ -330,7 +333,7 @@ async function callAI(sys, text) {
 const readJSON = t => JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1));
 function addQs(j, tab, from, d, max) { // keeps only new, well-formed questions
   const str = v => typeof v === 'string' ? v.trim().slice(0, 300) : '', norm = t => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(), have = new Set([...sections().flatMap(flat).map(x => norm(x.l)), ...S.x.filter(x => x.l).map(x => norm(x.l))]);
-  const items = (Array.isArray(j.questions) ? j.questions : []).filter(o => str(o?.label) && (str(o.fil) || str(o.en)) && !have.has(norm(str(o.label)))).slice(0, max).map(o => ({id: 'ai.' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), tab, l: str(o.label), fil: str(o.fil), en: str(o.en), why: str(o.why), ty: o.type === 'yn' ? 'yn' : 'text', flag: o.red_flag === true ? 1 : 0, from, d}));
+  const items = (Array.isArray(j.questions) ? j.questions : []).filter(o => str(o?.label) && (str(o.fil) || str(o.en)) && !have.has(norm(str(o.label)))).slice(0, max).map(o => ({id: 'ai.' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), tab, l: str(o.label), fil: str(o.fil), en: str(o.en), why: str(o.why), ty: o.type === 'yn' ? 'yn' : 'text', flag: o.red_flag === true ? 1 : 0, from, d, dev: DEV}));
   S.x.push(...items); save(); return items;
 }
 const short = t => `“${t.slice(0, 60)}${t.length > 60 ? '…' : ''}”`;
@@ -344,7 +347,7 @@ function queue(id, l, t, d, wait) { // sends each new or changed answer once
   pend = pend.filter(p => p.id !== id); pend.push({id, l, d, t, tab: TITLE[S.tab] && S.tab !== 'ident' ? S.tab : 'hpi'}); clearTimeout(timer); if (wait) timer = setTimeout(think, wait); else think();
 }
 function feed(id, wait) {
-  if (!live() || !S.lv || !TITLE[S.tab] || S.tab === 'ident' || !answered(id)) return;
+  if (!live() || !S.lv || !TITLE[S.tab] || S.tab === 'ident' || !answered(id) || theirs.get(id) === unitA(id)) return;
   const x = flat(cur()).find(x => x.id === id); if (!x) return;
   queue(id, x.l, x.ty === 'yn' && S.a[id].v === 'yes' ? `yes to ${pos(x)}` : `${x.sub ? x.sub + ', ' : ''}${x.l}: ${val(x)}`, S.x.find(e => e.id === id)?.d || 0, wait);
 }
@@ -394,6 +397,91 @@ function settings() {
   <h3>About</h3><p>A study aid for history-taking. It does not diagnose. Danger signs for headache follow the SNNOOP10 list, dengue warning signs follow the CDC, and TB screening follows DOH Administrative Order 2020-0056. The rest is general clinical knowledge, so check it with your preceptor.</p>`);
 }
 
+/* ---------- working on one patient together (Claude copy only) ----------
+   Every answer is its own small record, so two people can write at once. base = what the shared copy last held, as this device knows it. */
+const PAGE = 'https://claude.ai/artifact/5wrdEjbPeih6cS2mkHHgwe', SHKEY = 'history-guide-share', DAYMS = 864e5;
+const plain = o => JSON.stringify(o);
+function unitA(id) { const a = S.a[id], o = {}; if (a) { if (a.v !== undefined && a.v !== '') o.v = a.v; if (a.c) o.c = a.c; if (a.u) o.u = 1 } return Object.keys(o).length ? plain(o) : 'null' }
+const unitM = () => plain({cc: S.cc, ccText: S.ccText, age: S.age, sex: S.sex, set: S.set});
+const hash = t => { let h = 5381; for (const ch of t) h = (h * 33 ^ ch.codePointAt(0)) >>> 0; return h.toString(36) + t.length };
+const units = () => { const u = {meta: unitM()}; for (const id in S.a) u['a:' + id] = unitA(id); for (const x of S.x) u['x:' + (x.ref ? 'ref.' + x.ref : x.id)] = plain(x); for (const t of S.said) u['t:' + hash(t)] = plain(t); return u };
+let sh = null, subs = [], patients = [], mates = [], shState = '', writing = false, soonT = 0, place = '';
+const keep = () => { try { localStorage.setItem(SHKEY, JSON.stringify({id: S.sh, base: sh?.base || {}})) } catch {} };
+const soon = () => { if (!sh) return; clearTimeout(soonT); soonT = setTimeout(flush, 900) };
+const label = m => { try { const o = JSON.parse(m); return [[o.age === 0 ? 'Under 1' : o.age, o.sex && o.sex[0]].filter(Boolean).join(' '), o.ccText].filter(Boolean).join(', ') || 'New patient' } catch { return 'Patient' } };
+const doc = k => k === 'meta' ? db.doc('patients/' + S.sh) : db.doc(`patients/${S.sh}/d/${k}`);
+async function flush() { // sends only what changed here
+  if (!sh || !sh.ready || writing || sh.blocked) return; writing = true; const me = sh, u = units(), b = me.base;
+  const todo = [...new Set([...Object.keys(u), ...Object.keys(b)])].filter(k => (u[k] ?? (k.startsWith('a:') ? 'null' : b[k])) !== (b[k] ?? (k.startsWith('a:') ? 'null' : undefined))).sort((x, y) => (y === 'meta') - (x === 'meta'));
+  if (todo.length && !todo.includes('meta') && Date.now() - (me.beat || 0) > 3e5) todo.push('meta');
+  let ok = true; const one = async k => { const v = u[k] ?? 'null', old = b[k], alt = k.startsWith('a:') ? S.cf[k.slice(2)] || null : null; b[k] = v; me.mine.set(k, {v, t: Date.now()}); try { await doc(k).set({val: v, from: old ?? 'null', dev: DEV, name: S.nick || 'Someone', at: Date.now(), ...(alt ? {alt} : {})}) } catch (e) { if (b[k] === v) { if (old === undefined) delete b[k]; else b[k] = old } throw e } if (k === 'meta') me.beat = Date.now() };
+  try { if (todo[0] === 'meta') await one(todo.shift()); while (todo.length && sh === me) await Promise.all(todo.splice(0, 4).map(one)); shState = '' }
+  catch (e) { ok = false; if (e?.code === 'invalid_argument') { me.blocked = true; shState = 'You can’t edit this patient. Ask the person who shared it to make you an Editor.' } else shState = 'Not synced yet. Your answers are saved here.' }
+  writing = false; if (sh !== me) return; keep(); mateBar(); if (!ok) { if (!me.blocked) setTimeout(flush, 6000) } else where();
+  const n = units(); if (ok && Object.keys(n).some(k => n[k] !== (b[k] ?? (k.startsWith('a:') ? 'null' : undefined)))) soon();
+}
+function take(k, d) { // one record arriving from the shared copy; returns true if something changed here
+  const b = sh.base, now = units()[k] ?? (k.startsWith('a:') ? 'null' : undefined), was = b[k] ?? (k.startsWith('a:') ? 'null' : undefined), id = k.slice(2);
+  if (typeof d?.val !== 'string') return false; let v; try { v = JSON.parse(d.val) } catch { return false }
+  if (d.dev === DEV && sh.mine.has(k)) return false; // our own write coming back
+  let ch = false; if (k.startsWith('a:')) { const alt = d.alt && typeof d.alt.val === 'string' && d.alt.val !== d.val ? {val: d.alt.val, name: String(d.alt.name || '').slice(0, 40)} : null; if (alt) { ch = S.cf[id]?.val !== alt.val; S.cf[id] = alt } else if (S.cf[id] && now === was) { delete S.cf[id]; ch = true } }
+  b[k] = d.val; if (d.val === now || d.val === was) return ch;
+  const m = sh.mine.get(k), crossed = k.startsWith('a:') && m && m.v === now && now === was && now !== 'null' && d.from !== now && d.from !== '~' && !d.alt && Date.now() - m.t < 1e4; // both saved at the same moment
+  if (now !== was && k.startsWith('a:') && now !== 'null') { if (v) S.cf[id] = {val: d.val, name: String(d.name || '').slice(0, 40)}; return true } // both changed it: keep ours, show theirs
+  if (k === 'meta') { if (now !== was || !v) return ch; Object.assign(S, {cc: (Array.isArray(v.cc) ? v.cc : []).filter(c => MOD[c] || c === 'g'), ccText: String(v.ccText || ''), age: v.age !== '' && +v.age >= 0 ? +v.age : '', sex: ['Female', 'Male'].includes(v.sex) ? v.sex : '', set: v.set === 'consult' ? 'consult' : 'admission'}); b.meta = unitM() === d.val ? d.val : unitM() }
+  else if (k.startsWith('a:')) {
+    if (v && typeof v === 'object') S.a[id] = {...(v.v !== undefined ? {v: v.v} : {}), ...(v.c ? {c: String(v.c)} : {}), ...(v.u ? {u: 1} : {}), ...(Array.isArray(v.v) && typeof v.v[0] === 'number' ? {n: v.v[0]} : {})}; else delete S.a[id];
+    if (crossed) { S.cf[id] = {val: now, name: S.nick || 'Someone'}; b[k] = '~' }
+    theirs.set(id, unitA(id)); const el = document.activeElement; if (el?.dataset?.id === id && ['v', 'c'].includes(el.dataset.in)) el.value = S.a[id]?.[el.dataset.in] ?? '';
+  }
+  else if (k.startsWith('x:')) { if (v && (v.ref ? SYM[v.ref] : typeof v.id === 'string' && v.id.startsWith('ai.') && typeof v.l === 'string') && TITLE[v.tab] && !S.x.some(x => v.ref ? x.ref === v.ref : x.id === v.id)) S.x.push(v) }
+  else if (k.startsWith('t:') && typeof v === 'string' && !S.said.includes(v)) S.said.push(v);
+  S.audit = null; return true;
+}
+let down = false, late = false; addEventListener('pointerdown', () => { down = true }, true); for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => setTimeout(() => { down = false; if (late) { late = false; refresh() } }, 60), true); // never redraw under a finger
+const refresh = () => { save(); if (down) { late = true; return } if (typing() || $('#dlg').open) { bar(); mateBar() } else draw() };
+function link(id, base, fresh) { // connects this device to a shared patient
+  unlink(); S.sh = id; const me = sh = {base, ready: !!fresh, seen: new Map(), mine: new Map(), got: 0}; keep();
+  const lost = e => { if (sh === me) { shState = 'Sharing stopped working. Reload the page to reconnect.'; mateBar() } }, ready = n => { me.got |= n; if (me.got === 3 && !me.ready) { me.ready = true; soon() } };
+  subs = [doc('meta').onSnapshot(s => { if (sh !== me || s.metadata.fromCache) return; if (!s.exists) { if (me.ready && !fresh || me.live) { unlink(); delete S.sh; draw(); toast('Sharing has ended. You still have your copy.') } else if (!fresh) { unlink(); delete S.sh; draw(1); toast('That shared patient was not found, or you have not been given access.') } return } me.live = true; const c = take('meta', s.data()); ready(1); if (c) refresh() }, lost),
+    db.collection(`patients/${id}/d`).onSnapshot(q => { if (sh !== me || q.metadata.fromCache) return; let c = false; for (const s of q.docs) { const d = s.data(); if (me.seen.get(s.id) === d) continue; me.seen.set(s.id, d); if (/^[axt]:/.test(s.id)) c = take(s.id, d) || c } ready(2); keep(); if (c) refresh() }, lost),
+    db.collection(`patients/${id}/w`).onSnapshot(q => { if (sh !== me) return; mates = q.docs.filter(s => s.id !== DEV).map(s => s.data()).filter(m => m && Date.now() - m.at < 6e5); mateBar() }, () => {})];
+  if (fresh) flush();
+}
+function unlink() { subs.forEach(f => f()); subs = []; sh = null; mates = []; shState = ''; clearTimeout(soonT); mateBar() }
+function where() { if (!sh?.ready || sh.blocked) return; const s = cur(), p = s ? name(s, s.groups.find(g => g.k === S.g) || {t: ''}) : {check: 'Check', write: 'Write-up'}[S.tab] || 'Start', now = Date.now(); if (place === p + S.sh && now - (sh.wt || 0) < 12e4) return; place = p + S.sh; sh.wt = now; db.doc(`patients/${S.sh}/w/${DEV}`).set({name: S.nick || 'Someone', place: p, at: now}).catch(() => {}) }
+function mateBar() { const m = $('#mate'), t = !S.sh ? '' : shState || (mates.length ? mates.map(m => `${String(m.name).slice(0, 40)}: ${String(m.place).slice(0, 60)}`).join(', ') : ''); m.textContent = t; m.hidden = !t; m.className = shState ? 'rf' : ''; document.documentElement.style.setProperty('--top', $('#top').offsetHeight + 'px') }
+const clock = t => new Date(t).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'});
+function drawShare() {
+  if (!db) return ''; const l = patients.filter(p => p.id !== S.sh);
+  return `<div class="share"><span class="l">Work together</span>${S.sh ? `<p>This patient is shared. You appear as ${E(S.nick || 'Someone')}.</p><div class="seg"><button type="button" data-act="shlink">Copy link</button><button type="button" data-act="shstop">Stop sharing</button></div>` : `<div class="seg"><button type="button" data-act="share">Share this patient</button></div>`}${l.length ? `<p class="l" style="margin-top:18px">Shared with you</p>${l.map(p => `<button type="button" class="row" data-act="shjoin" data-id="${E(p.id)}"><span>${E(label(p.val))}</span><span class="n">${E(String(p.name || '').slice(0, 40))}, ${E(clock(p.at))}</span></button>`).join('')}` : ''}</div>`;
+}
+const askName = (t, p, act, id = '') => dialog(`<h2>${t}</h2>${p}<label for="nick"><b>Your first name or initials</b></label><input id="nick" maxlength="30" autocomplete="off" value="${E(S.nick || '')}"><div class="act"><button class="b main" data-act="${act}" data-id="${E(id)}">Continue</button><button class="b" data-act="close">Cancel</button></div>`);
+const nick = () => { const v = $('#nick').value.trim(); if (!v) { $('#nick').focus(); return false } S.nick = v; return true };
+async function purge(id) { for (const c of ['d', 'w']) { const q = await db.collection(`patients/${id}/${c}`).get(); for (let i = 0; i < q.docs.length; i += 5) await Promise.all(q.docs.slice(i, i + 5).map(d => db.doc(`patients/${id}/${c}/${d.id}`).delete())) } await db.doc('patients/' + id).delete() }
+const cleaned = new Set();
+function connect() { // once, when the shared store becomes available
+  db.collection('patients').onSnapshot(q => {
+    const l = q.docs.map(s => ({id: s.id, ...s.data()})).filter(p => typeof p.val === 'string'); patients = l.filter(p => Date.now() - p.at < DAYMS).sort((a, b) => b.at - a.at);
+    if (!q.metadata.fromCache) for (const p of l) if (Date.now() - p.at >= DAYMS && !cleaned.has(p.id) && p.id !== S.sh) { cleaned.add(p.id); purge(p.id).catch(() => {}) }
+    if (S.tab === 'start' && !typing()) draw();
+  }, () => {});
+  if (S.sh) { const k = load(SHKEY); link(S.sh, k?.id === S.sh ? k.base : {}) }
+  const go = () => { const m = /^#p-([a-z0-9]{8,20})$/.exec(location.hash); if (m && m[1] !== S.sh) joinAsk(m[1]) }; go(); addEventListener('hashchange', go);
+}
+const joinAsk = id => askName('Open the shared patient', `<p>You and your groupmates will see each other’s answers as you type.</p>${!S.sh && (Object.keys(S.a).length || S.ccText) ? '<p><b>This replaces the patient now on this device.</b> Copy that write-up first if you need it.</p>' : ''}`, 'shopen', id);
+const SHARE = {
+  share: () => S.cc.length ? askName('Share this patient', '<p>People you invited to this app as editors can open this patient, change answers and see everything written so far, including your notes.</p><p>Use initials only, and check that your hospital allows it. A shared copy unused for 24 hours is deleted the next time someone opens this app.</p>', 'shgo') : toast('Enter the chief complaint first.'),
+  shgo: () => { if (!nick()) return; $('#dlg').close(); const id = [...crypto.getRandomValues(new Uint8Array(12))].map(b => (b % 36).toString(36)).join(''); link(id, {}, true); draw(); ACT.shlink() },
+  shlink: async () => { const u = `${PAGE}#p-${S.sh}`; let ok = true; try { await navigator.clipboard.writeText(u) } catch { ok = false } dialog(`<h2>${ok ? 'Link copied' : 'Copy this link'}</h2><p style="overflow-wrap:anywhere;user-select:all">${E(u)}</p><p>Send it to your groupmate. It opens only for people you invited as an <b>Editor</b> from this page’s Share menu.</p><div class="act"><button class="b main" data-act="close">Done</button></div>`) },
+  shjoin: b => joinAsk(b.dataset.id),
+  shopen: async b => { if (!nick()) return; const id = b.dataset.id; b.disabled = true; let found = null; try { found = (await db.doc('patients/' + id).get()).exists } catch {} if (!found) { save(); return dialog(`<h2>${found === null ? 'Could not connect' : 'Patient not found'}</h2><p>${found === null ? 'Check your connection and try again.' : 'Sharing may have ended, or you have not been invited as an Editor yet.'} Nothing on this device was changed.</p><div class="act"><button class="b main" data-act="close">OK</button></div>`) }
+    const {lang, auto, lv, only, nick: nk, n} = S; pend = []; sent = new Map(); theirs.clear(); trail = []; S = Object.assign(blank(), {lang, auto, lv, only, nick: nk, n: n + 1}); $('#dlg').close(); link(id, {meta: unitM()}); draw(1); toast('Opening the shared patient…') },
+  shstop: () => dialog('<h2>Stop sharing?</h2><p>The shared copy is deleted for everyone. Each phone keeps the answers it already has.</p><div class="act"><button class="b bad" data-act="shend">Stop sharing</button><button class="b" data-act="close">Keep sharing</button></div>'),
+  shend: async () => { const id = S.sh; $('#dlg').close(); unlink(); delete S.sh; draw(); try { await purge(id); toast('Sharing stopped') } catch { toast('The shared copy could not be deleted. Open it again and retry.') } },
+  clash: b => { const id = b.dataset.id, o = S.cf[id]; if (!o) return; if (b.dataset.v) { let a = null; try { a = JSON.parse(o.val) } catch {} if (a) S.a[id] = a; else delete S.a[id] } delete S.cf[id]; if (sh) sh.base['a:' + id] = '~'; draw() }
+};
+
 /* ---------- events ---------- */
 const setA = (id, o) => { S.a[id] = {...S.a[id], u: undefined, ...o} };
 const pick = (id, v) => { const same = String(S.a[id]?.v) === String(v); setA(id, {v: same && !S.auto ? undefined : v}); const g = groupOf(cur(), id); if (S.auto && g && !g.grid && !same) next(); else draw() };
@@ -427,12 +515,13 @@ const ACT = {
   lvmode: b => { S.lv = !!b.dataset.v; save(); settings(); bar() }, audit: () => audit(),
   live: () => { const p = pending(); if (p && !(S.g === 'ex' && p.tab === S.tab)) { const b = {tab: S.tab, g: S.g, open: S.open}; goTo(p.tab, p.q[0].id, 1); S.back = b; return save() } if (trouble) { pauseTill = 0; trouble = ''; return pend.length ? think() : bar() } settings() },
   menu: settings, close: () => $('#dlg').close(), suggest: () => suggest(''),
-  new: () => dialog('<h2>Clear this patient?</h2><p>All answers and the write-up will be deleted from this device. This cannot be undone. Copy the write-up first if you need it.</p><div class="act"><button class="b bad" data-act="wipe">Clear and start new</button><button class="b" data-act="close">Keep this patient</button></div>'),
-  wipe: () => { pend = []; sent = new Map(); clearTimeout(timer); trouble = ''; S = Object.assign(blank(), {lang: S.lang, auto: S.auto, lv: S.lv, only: S.only, n: S.n + 1}); $('#dlg').close(); trail = []; draw(1) },
+  new: () => dialog('<h2>Clear this patient?</h2><p>All answers and the write-up will be deleted from this device. This cannot be undone. Copy the write-up first if you need it.</p>' + (S.sh ? '<p>The shared copy stays with your groupmates until someone stops sharing.</p>' : '') + '<div class="act"><button class="b bad" data-act="wipe">Clear and start new</button><button class="b" data-act="close">Keep this patient</button></div>'),
+  wipe: () => { unlink(); theirs.clear(); pend = []; sent = new Map(); clearTimeout(timer); trouble = ''; S = Object.assign(blank(), {lang: S.lang, auto: S.auto, lv: S.lv, only: S.only, nick: S.nick, n: S.n + 1}); $('#dlg').close(); trail = []; draw(1) },
   savekey: () => { const k = $('#key').value.trim(); if (!k || k.startsWith('•')) return; aiKey = k; pauseTill = 0; trouble = ''; try { localStorage.setItem(AIKEY, JSON.stringify(k)) } catch {} $('#dlg').close(); draw(); toast('Live AI is on') },
   dropkey: () => { aiKey = ''; try { localStorage.removeItem(AIKEY) } catch {} $('#dlg').close(); draw(); toast('Key removed') },
   copy: async () => { const W = writeup(), h = docHTML(W), t = docText(W); try { await navigator.clipboard.write([new ClipboardItem({'text/html': new Blob([h], {type: 'text/html'}), 'text/plain': new Blob([t], {type: 'text/plain'})})]); toast('Write-up copied') } catch { try { await navigator.clipboard.writeText(t); toast('Write-up copied') } catch { toast('Copy was blocked. Select the text and copy it.') } } }
 };
+Object.assign(ACT, SHARE);
 const told = hit => toast('Also ask about ' + and(hit.map(k => SYM[k][1]).slice(0, 3)) + '. It is on your list.');
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) { $('#toast').innerHTML = ''; ACT[b.dataset.act]?.(b) } });
 document.addEventListener('input', e => {
@@ -457,6 +546,7 @@ const start = d => { if (d?.a) S = migrate(Object.assign(blank(), d)); if (S.g &
 const vv = window.visualViewport, kb = () => document.documentElement.style.setProperty('--kb', Math.max(0, innerHeight - vv.height - vv.offsetTop) + 'px'); vv?.addEventListener('resize', kb); vv?.addEventListener('scroll', kb); // keeps Next above the phone keyboard
 const hot = window.claude?.hot; hot?.snapshot?.(() => S);
 if (hot?.ready) hot.ready(start); else start(hot?.data);
+window.claude?.use?.('db').then(d => { if (d) { db = d; connect(); if (S.tab === 'start' && !typing() && !$('#dlg').open) draw() } }).catch(() => {});
 window.claude?.use?.('sample').then(s => { settled = true; if (s) { ai = s; if (S.tab !== 'start' && !typing()) return draw() } bar() }).catch(() => { settled = true; bar() });
 addEventListener('online', () => { if (trouble) { pauseTill = 0; trouble = ''; think() } });
 if ('serviceWorker' in navigator && location.hostname.endsWith('github.io')) navigator.serviceWorker.register('sw.js').catch(() => {});
