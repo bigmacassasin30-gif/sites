@@ -659,8 +659,8 @@ $('more').onclick = () => {
 };
 
 /* ---------- auto-highlight: ChatGPT picks the phrases, the page colors them ---------- */
-const KINDS = ['Definition', 'Treatment', 'Diagnosis', 'Signs and symptoms', 'Cause or risk factor'];
-const customKinds = () => names.map((n, i) => n !== COLORS[i].n ? i : -1).filter(i => i >= 0);
+const KINDS = ['Definition', 'Treatment', 'Diagnosis', 'Signs and symptoms', 'Cause or risk factor', 'Easy to miss'];
+const customKinds = () => names.every((n, i) => n === COLORS[i].n || n === KINDS[i]) ? [] : names.map((n, i) => n !== COLORS[i].n ? i : -1).filter(i => i >= 0);
 const autoKinds = () => customKinds().length ? customKinds().map(i => [i, names[i]]) : KINDS.map((n, i) => [i, n]);
 const bare = s => s.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 // the text as flowing sentences: a new line only at a bullet, a gap or a change of size, so phrases are not cut where a line wraps
@@ -688,30 +688,69 @@ function readKeys(q) {
 const wordsAt = (ws, L, k, n) => ws.slice(L.at[k], L.at[k + n - 1] + 1);
 const hits = (m, ws) => rects(m).some(r => ws.some(w => { const x = (w.x + w.X) / 2, y = (w.y + w.Y) / 2; return x >= r.x && x <= r.X && y >= r.y && y <= r.Y }));
 const keyMark = (p, c, ws) => ({p, id: 'm' + newId(), a: null, b: {t: 'hl', c, w: width, s: toText(ws), n: '', k: Date.now(), r: toRects(ws), au: 1}});
-const keyRules = `Mark KEY WORDS only, never whole sentences or lines. In each sentence worth knowing, put [[ ]] around just the 1 to 4 words that would be the answer to an exam question: a drug, dose, number, cutoff, finding, test, structure, organism or term.
+const gptRules = () => {
+  const kinds = autoKinds(), trap = kinds.findIndex(([, n]) => n === 'Easy to miss') + 1;
+  return `HOW TO MARK
+Mark KEY WORDS only, never whole sentences or lines. Copy the sentence (or up to 15 words of it) word for word from the lecture, and put [[ ]] around just the 1 to 4 words that would be the answer to an exam question.
 Good: The drug of choice for stable SVT is [[adenosine]] given as a [[6 mg]] rapid push
 Bad: [[The drug of choice for stable SVT is adenosine given as a 6 mg rapid push]]
-Leave verbs, filler and the words around the answer outside the brackets. Keep "not", "except" or "contraindicated" inside when they change the meaning. If one sentence has several key words, bracket each one separately.
-Copy the sentence (or up to 15 words of it around the key words) word for word from the lecture and add only the brackets. Never reword it.`;
-const gptPrompt = () => `Highlight the lecture I am studying for medical exams. Pick only the high-yield facts, at most 10 sentences per page.
-${keyRules}
-Give each line one category number, for its bracketed words:
-${autoKinds().map(([, n], k) => `${k + 1} = ${n}`).join('\n')}
-If key words in one sentence belong to different categories, repeat the sentence once per category with only that category's words bracketed.
-Reply with only a code block, one line each, in this form:
-2 | for stable SVT is [[adenosine]] given as a [[6 mg]] rapid push`;
+- Bracket each key word separately. Leave verbs and filler outside.
+- Keep "not", "except", "never" or "contraindicated" inside the brackets when they change the meaning.
+- For a table or list, copy the words of that row or bullet.
+- Never reword, correct, shorten or add facts from outside the lecture. If something in it looks wrong, still copy it as written, and tell me after the code block.
+
+CATEGORIES
+${kinds.map(([, n], k) => `${k + 1} = ${n}`).join('\n')}
+${trap ? `Use ${trap} for any easy-to-miss detail, even when it also fits another category.\n` : ''}Give each line the category of its bracketed words. If one sentence has key words from different categories, write it once per category.
+
+ANSWER FORMAT
+One code block, one line each: category | page | sentence with [[key words]]
+2 | p12 | for stable SVT is [[adenosine]] given as a [[6 mg]] rapid push
+Use the page numbers of the PDF.`;
+};
+const gptPrompt = () => `You are a medical school professor who writes board-style exam questions. Go through my lecture "${cur.d.name}" (${cur.d.pages} pages) and mark everything I could be tested on. Read it page by page, from the first page to the last, including tables, footnotes, boxes and the ends of lists. Do not skip a page or summarize.
+
+WHAT TO MARK
+1. Most important: definitions, mechanisms, hallmark or pathognomonic findings, first-line treatment, drug of choice, gold standard and best initial test, diagnostic criteria.
+2. Most testable: "most common", "first", "best", "only" and "always" statements, classic presentations, buzzwords, eponyms, triads, ECG, imaging or lab findings, and whatever separates two look-alike conditions.
+3. Easy to miss: exceptions, contraindications, "not" and "except" statements, numbers, cutoffs, doses, durations and units, age or sex differences, side effects, drug interactions, special groups such as pregnancy, children or kidney disease, and single facts hidden in a long paragraph, table or footnote.
+4. Anything the lecture itself stresses: repeated, bold, starred, or labeled as a note, pearl or "must know".
+Do not mark titles, objectives, references, filler or common knowledge. If everything is marked, nothing stands out: when unsure, ask "could this be the answer to an exam question?" and mark it only if yes.
+
+${gptRules()}
+
+BEFORE YOU ANSWER
+Go back over every page and check for missed numbers, exceptions, contraindications, table rows and the last items of lists. Add what you find. Check that each line is copied exactly.
+If the whole lecture does not fit in one reply, do as many full pages as you can without cutting corners, then write under the code block "NEXT: page __". When I say "continue", go on from that page in the same format.
+If you can only see part of the lecture, tell me which pages you could not read. Never guess what they say.`;
+// second pass: shows ChatGPT what is already marked and asks only for what was missed
+function gptCheck() {
+  const list = [], none = [];
+  for (let p = 1; p <= cur.d.pages; p++) { const got = cur.s.marks(p).filter(([, m]) => m.s).map(([, m]) => m.s); if (got.length) list.push(`p${p}: ${got.join('; ')}`); else if (cur.words[p]?.length) none.push(p) }
+  return `Check my highlights of the lecture "${cur.d.name}" (${cur.d.pages} pages) for medical exams. Be a strict professor: find what was MISSED. Read every page again and compare it with the list at the end.
+Look above all for exceptions, contraindications, "not" and "except" statements, numbers, cutoffs, doses, units, "most common", "first-line" and "gold standard" statements, side effects, special groups, features that separate look-alike conditions, table rows, footnotes and the last items of lists.
+Give only new highlights. Do not repeat what is on the list, and do not pad: if a page is complete, skip it.
+${none.length ? `Pages with nothing marked yet, check these first: ${none.join(', ')}\n` : ''}
+${gptRules()}
+
+ALREADY MARKED
+${list.join('\n') || 'Nothing yet'}`;
+}
 // accepts "2 | phrase", table rows and bulleted or bold variations
 function readAnswer(t, kinds) {
   const out = [];
   for (const line of t.split('\n')) {
     const m = line.replace(/\*\*|`/g, '').match(/^[\s|>•*-]*(\d)\s*[|｜]\s*(.+?)[\s|]*$/); if (!m) continue;
-    const kind = kinds[m[1] - 1]; if (kind) out.push({c: kind[0], q: m[2].replace(/^["“]|["”]$/g, '')});
+    const kind = kinds[m[1] - 1]; if (!kind) continue;
+    const pg = m[2].match(/^(?:p(?:age|g)?\.?\s*)?(\d{1,4})\s*[|｜]\s*(.+)$/i); out.push({c: kind[0], p: pg ? +pg[1] : 0, q: (pg ? pg[2] : m[2]).replace(/^["“]|["”]$/g, '')});
   }
   return out;
 }
+// how much of the text on both sides of a key word agrees with the sentence it was given in
+function agree(t, i, ctx, at, n) { let a = 0, b = 0; while (a < at && t[i - 1 - a] === ctx[at - 1 - a]) a++; while (at + n + b < ctx.length && t[i + n + b] === ctx[at + n + b]) b++; return a + b }
 async function applyAnswer(text) {
   const me = cur, found = readAnswer(text, autoKinds());
-  if (!found.length) return toast('No highlights found in that text. Paste the lines that look like "2 | is [[adenosine]]".', 6000);
+  if (!found.length) return toast('No highlights found in that text. Paste the lines that look like "2 | p12 | is [[adenosine]]".', 6000);
   toast('Highlighting…', 60000); await allText(me); if (cur !== me) return;
   const ops = [], used = new Set(), gone = new Set(), pages = []; let added = 0, missed = 0, already = 0, long = 0;
   for (let p = 1; p <= me.d.pages; p++) pages.push({p, ws: me.words[p] || [], L: letters(me.words[p] || [])});
@@ -720,7 +759,12 @@ async function applyAnswer(text) {
     for (const {k, at, n} of keys) {
       if (n > MAXW) { long++; continue }
       const at1 = homes.flatMap(x => { const st = x.L.t.indexOf(ctx); return spots(x.L, k, st + at, st + at + k.length).map(i => ({x, i})) });
-      let places = at1; if (!places.length) { places = pages.flatMap(x => spots(x.L, k).map(i => ({x, i}))); if (places.length > 1) places = [] } // without its sentence, only a phrase that appears once is safe
+      const near = (a, b) => (b.x.p === h.p) - (a.x.p === h.p); let places = at1.sort(near);
+      if (!places.length) { // the sentence was not copied exactly: take the spot whose neighbors fit best, or a phrase that appears only once
+        const all = pages.flatMap(x => spots(x.L, k).map(i => ({x, i, f: agree(x.L.t, i, ctx, at, k.length)}))), here = all.filter(o => o.x.p === h.p);
+        const best = l => l.filter(o => o.f >= 6).sort((a, b) => b.f - a.f || near(a, b)).slice(0, 1);
+        places = best(here); if (!places.length) places = here.length === 1 ? here : best(all); if (!places.length && all.length === 1) places = all;
+      }
       if (!places.length) { missed++; continue }
       let hit = false;
       for (const {x, i} of places) {
@@ -736,12 +780,13 @@ async function applyAnswer(text) {
   apply(ops);
   toast([`${added} key word${added === 1 ? '' : 's'} highlighted.`, long ? `${long} skipped for being too long.` : '', already ? `${already} already marked.` : '', missed ? `${missed} not found in this PDF.` : ''].filter(Boolean).join(' '), 7000);
 }
-function nameKinds() { if (!customKinds().length) { names = COLORS.map((c, i) => KINDS[i] || c.n); drawTools(); drawKey(); db.doc('settings/key').set({names: [...names]}).catch(() => {}) } }
+function nameKinds() { if (!customKinds().length && names[5] !== KINDS[5]) { names = COLORS.map((c, i) => KINDS[i] || c.n); drawTools(); drawKey(); db.doc('settings/key').set({names: [...names]}).catch(() => {}) } }
 $('auto').onclick = () => {
   if (!$('menu').hidden) return closeMenu(); closePop(); clearSel();
-  openMenu($('auto'), `<button data-a="ask">1. Copy the prompt for ChatGPT</button><button data-a="paste">2. Paste ChatGPT's answer</button><button data-a="full">Copy prompt with all the text</button><hr><p class="keys">${autoKinds().map(([i, n]) => `<i class="sw" style="background:${COLORS[i].h}"></i>${esc(n)}`).join('<br>')}<br><br>Rename colors in the side panel to change these. Check the results.</p><hr><button data-a="rm">Remove auto-highlights</button>`, async a => {
+  openMenu($('auto'), `<button data-a="ask">1. Copy the prompt for ChatGPT</button><button data-a="paste">2. Paste ChatGPT's answer</button><button data-a="check">3. Copy a check for missed facts</button><hr><button data-a="full">Copy prompt with all the text</button><hr><p class="keys">${autoKinds().map(([i, n]) => `<i class="sw" style="background:${COLORS[i].h}"></i>${esc(n)}`).join('<br>')}<br><br>Rename colors in the side panel to change these. Check the results.</p><hr><button data-a="rm">Remove auto-highlights</button>`, async a => {
     closeMenu(); const me = cur;
     if (a === 'ask') { nameKinds(); copy(gptPrompt()) }
+    else if (a === 'check') { nameKinds(); toast('Getting the text…', 60000); await allText(me); if (cur === me) copy(gptCheck()) }
     else if (a === 'full') { nameKinds(); toast('Getting the text…', 60000); await allText(me); if (cur === me) copy(gptPrompt() + '\n\nThe lecture:\n' + Array.from({length: me.d.pages}, (_, i) => `\nPage ${i + 1}\n${me.text[i + 1] || '(image only)'}`).join('\n')) }
     else if (a === 'paste') { $('pasteT').value = ''; $('paste').showModal(); $('pasteT').focus() }
     else { const ops = []; for (let p = 1; p <= cur.d.pages; p++) for (const [id, m] of cur.s.marks(p)) if (m.au) ops.push({p, id, a: m, b: null}); apply(ops); toast(ops.length ? 'Auto-highlights removed. Undo brings them back.' : 'There are no auto-highlights in this PDF.') }
