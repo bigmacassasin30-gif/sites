@@ -663,19 +663,43 @@ const KINDS = ['Definition', 'Treatment', 'Diagnosis', 'Signs and symptoms', 'Ca
 const customKinds = () => names.map((n, i) => n !== COLORS[i].n ? i : -1).filter(i => i >= 0);
 const autoKinds = () => customKinds().length ? customKinds().map(i => [i, names[i]]) : KINDS.map((n, i) => [i, n]);
 const bare = s => s.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-const pageLines = ws => ws.reduce((s, w, i) => s + (!i ? '' : !sameLine(ws[i - 1], w) ? '\n' : ws[i - 1].g !== w.g ? ' ' : '') + w.s, '');
-function findWords(ws, quote) {
-  const q = bare(quote); if (q.length < 3) return null;
-  let text = ''; const at = [];
-  ws.forEach((w, i) => { for (const ch of bare(w.s)) { text += ch; at.push(i) } });
-  const k = text.indexOf(q); return k < 0 ? null : ws.slice(at[k], at[k + q.length - 1] + 1);
+// the text as flowing sentences: a new line only at a bullet, a gap or a change of size, so phrases are not cut where a line wraps
+const BULLET = /^([•▪◦●○■□→➔✓*–-]|\(?\w{1,2}[.)])$/;
+const pageLines = ws => ws.reduce((s, w, i) => { if (!i) return w.s; const a = ws[i - 1]; if (sameLine(a, w)) return s + (a.g !== w.g ? ' ' : '') + w.s; return s + (BULLET.test(w.s) || w.y - a.Y > .8 * w.h || w.Y < a.y || Math.abs(w.h - a.h) > .15 * w.h ? '\n' : ' ') + w.s }, '');
+// a page as letters and digits only, remembering which word each came from and where whole words begin and end
+function letters(ws) {
+  let t = ''; const at = [], cut = new Set([0]); let g = null;
+  ws.forEach((w, i) => { if (w.g !== g) cut.add(t.length); g = w.g; for (const ch of w.s) { const b = bare(ch); if (!b) cut.add(t.length); for (const c of b) { t += c; at.push(i) } } });
+  cut.add(t.length); return {t, at, cut};
 }
-const covered = (p, ws) => { const R = cur.s.marks(p).filter(([, m]) => TEXT.has(m.t)).flatMap(([, m]) => rects(m)); return ws.some(w => { const x = (w.x + w.X) / 2, y = (w.y + w.Y) / 2; return R.some(r => x >= r.x && x <= r.X && y >= r.y && y <= r.Y) }) };
-const gptPrompt = () => `Highlight the lecture I am studying for medical exams. Pick only the high-yield facts, at most 8 per page. Each gets one category:
+function spots(L, q, from = 0, to = L.t.length) {
+  const out = []; if (q.length < 2) return out;
+  for (let k = L.t.indexOf(q, from); k >= 0 && k + q.length <= to; k = L.t.indexOf(q, k + 1)) if (L.cut.has(k) && L.cut.has(k + q.length)) out.push(k);
+  return out;
+}
+const MAXW = 7; // longer picks are sentences, not key words
+// "treatment is [[adenosine]] or [[verapamil]]" gives the sentence and the key words inside it
+function readKeys(q) {
+  const keys = []; let ctx = '', last = 0;
+  for (const m of q.matchAll(/\[\[(.+?)\]\]/g)) { ctx += bare(q.slice(last, m.index)); const k = bare(m[1]); keys.push({k, at: ctx.length, n: m[1].trim().split(/\s+/).length}); ctx += k; last = m.index + m[0].length }
+  if (!keys.length) { ctx = bare(q); keys.push({k: ctx, at: 0, n: q.trim().split(/\s+/).length}) } else ctx += bare(q.slice(last));
+  return {ctx, keys};
+}
+const wordsAt = (ws, L, k, n) => ws.slice(L.at[k], L.at[k + n - 1] + 1);
+const hits = (m, ws) => rects(m).some(r => ws.some(w => { const x = (w.x + w.X) / 2, y = (w.y + w.Y) / 2; return x >= r.x && x <= r.X && y >= r.y && y <= r.Y }));
+const keyMark = (p, c, ws) => ({p, id: 'm' + newId(), a: null, b: {t: 'hl', c, w: width, s: toText(ws), n: '', k: Date.now(), r: toRects(ws), au: 1}});
+const keyRules = `Mark KEY WORDS only, never whole sentences or lines. In each sentence worth knowing, put [[ ]] around just the 1 to 4 words that would be the answer to an exam question: a drug, dose, number, cutoff, finding, test, structure, organism or term.
+Good: The drug of choice for stable SVT is [[adenosine]] given as a [[6 mg]] rapid push
+Bad: [[The drug of choice for stable SVT is adenosine given as a 6 mg rapid push]]
+Leave verbs, filler and the words around the answer outside the brackets. Keep "not", "except" or "contraindicated" inside when they change the meaning. If one sentence has several key words, bracket each one separately.
+Copy the sentence (or up to 15 words of it around the key words) word for word from the lecture and add only the brackets. Never reword it.`;
+const gptPrompt = () => `Highlight the lecture I am studying for medical exams. Pick only the high-yield facts, at most 10 sentences per page.
+${keyRules}
+Give each line one category number, for its bracketed words:
 ${autoKinds().map(([, n], k) => `${k + 1} = ${n}`).join('\n')}
-Reply with only a code block, one highlight per line, in the form:
-number | exact phrase copied from the lecture
-Copy each phrase word for word (a short phrase or one sentence, keeping words like "not" or "except"). Never reword it.`;
+If key words in one sentence belong to different categories, repeat the sentence once per category with only that category's words bracketed.
+Reply with only a code block, one line each, in this form:
+2 | for stable SVT is [[adenosine]] given as a [[6 mg]] rapid push`;
 // accepts "2 | phrase", table rows and bulleted or bold variations
 function readAnswer(t, kinds) {
   const out = [];
@@ -687,21 +711,30 @@ function readAnswer(t, kinds) {
 }
 async function applyAnswer(text) {
   const me = cur, found = readAnswer(text, autoKinds());
-  if (!found.length) return toast('No highlights found in that text. Paste the lines that look like "2 | phrase".', 6000);
+  if (!found.length) return toast('No highlights found in that text. Paste the lines that look like "2 | is [[adenosine]]".', 6000);
   toast('Highlighting…', 60000); await allText(me); if (cur !== me) return;
-  const ops = [], used = new Set(); let missed = 0, already = 0;
+  const ops = [], used = new Set(), gone = new Set(), pages = []; let added = 0, missed = 0, already = 0, long = 0;
+  for (let p = 1; p <= me.d.pages; p++) pages.push({p, ws: me.words[p] || [], L: letters(me.words[p] || [])});
   for (const h of found) {
-    let hit = false, taken = false;
-    for (let p = 1; p <= me.d.pages && !hit; p++) {
-      const ws = findWords(me.words[p] || [], h.q); if (!ws) continue;
-      if (covered(p, ws) || ws.some(w => used.has(w))) { taken = true; continue }
-      ws.forEach(w => used.add(w)); hit = true;
-      ops.push({p, id: 'm' + newId(), a: null, b: {t: 'hl', c: h.c, w: width, s: toText(ws), n: '', k: Date.now(), r: toRects(ws), au: 1}});
+    const {ctx, keys} = readKeys(h.q), homes = ctx ? pages.filter(x => x.L.t.includes(ctx)) : [];
+    for (const {k, at, n} of keys) {
+      if (n > MAXW) { long++; continue }
+      const at1 = homes.flatMap(x => { const st = x.L.t.indexOf(ctx); return spots(x.L, k, st + at, st + at + k.length).map(i => ({x, i})) });
+      let places = at1; if (!places.length) { places = pages.flatMap(x => spots(x.L, k).map(i => ({x, i}))); if (places.length > 1) places = [] } // without its sentence, only a phrase that appears once is safe
+      if (!places.length) { missed++; continue }
+      let hit = false;
+      for (const {x, i} of places) {
+        const ws = wordsAt(x.ws, x.L, i, k.length); if (ws.some(w => used.has(w))) continue;
+        const under = cur.s.marks(x.p).filter(([id, m]) => TEXT.has(m.t) && !gone.has(id) && hits(m, ws));
+        if (under.some(([, m]) => !m.au || m.n || m.s.length <= toText(ws).length)) continue;
+        for (const [id, m] of under) { gone.add(id); ops.push({p: x.p, id, a: m, b: null}) } // an older, longer auto-highlight gives way to the key words
+        ws.forEach(w => used.add(w)); ops.push(keyMark(x.p, h.c, ws)); added++; hit = true; break;
+      }
+      if (!hit) already++;
     }
-    if (!hit) taken ? already++ : missed++;
   }
   apply(ops);
-  toast([`${ops.length} highlight${ops.length === 1 ? '' : 's'} added.`, already ? `${already} already marked.` : '', missed ? `${missed} not found in this PDF.` : ''].filter(Boolean).join(' '), 7000);
+  toast([`${added} key word${added === 1 ? '' : 's'} highlighted.`, long ? `${long} skipped for being too long.` : '', already ? `${already} already marked.` : '', missed ? `${missed} not found in this PDF.` : ''].filter(Boolean).join(' '), 7000);
 }
 function nameKinds() { if (!customKinds().length) { names = COLORS.map((c, i) => KINDS[i] || c.n); drawTools(); drawKey(); db.doc('settings/key').set({names: [...names]}).catch(() => {}) } }
 $('auto').onclick = () => {
