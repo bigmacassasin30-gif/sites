@@ -268,6 +268,7 @@ async function openDoc(id, at) {
   saveMeta(id, {opened: Date.now()}); fillPanel(); stage.focus({preventScroll: true}); allText(me);
 }
 function closeDoc() {
+  $('paste').close();
   const c = cur; if (!c) return;
   closePop(); closeMenu(); clearSel(); sendMeta(); cur = null;
   for (const r of c.drawn.values()) r.task?.cancel?.();
@@ -460,7 +461,7 @@ function hitMark(p, x, y, pad = 3) {
 }
 
 /* ---------- edits with undo ---------- */
-const keep = m => m && {t: m.t, c: num(m.c), w: num(m.w), s: m.s || '', n: m.n || '', k: num(m.k), ...(m.p ? {p: [...m.p]} : {r: rects(m)})};
+const keep = m => m && {t: m.t, c: num(m.c), w: num(m.w), s: m.s || '', n: m.n || '', k: num(m.k), ...(m.au ? {au: 1} : {}), ...(m.p ? {p: [...m.p]} : {r: rects(m)})};
 function apply(ops, record = true) {
   if (!ops.length || !cur) return;
   for (const o of ops) cur.s.put(o.p, o.id, keep(o.b));
@@ -628,7 +629,7 @@ function openMenu(btn, html, run) {
 function closeMenu() { $('menu').hidden = true; $('more').setAttribute('aria-expanded', false) }
 $('menu').onclick = e => { const b = e.target.closest('[data-a]'); if (b && b.tagName === 'BUTTON') menuDo(b.dataset.a) };
 $('menu').onchange = e => { fingers = e.target.checked; local.set('fingers', fingers) };
-document.addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.target.closest('#menu,#more,.more')) closeMenu(); if (!$('pop').hidden && !e.target.closest('#pop,#stage')) { closePop(); clearSel() } });
+document.addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.target.closest('#menu,#more,#auto,.more')) closeMenu(); if (!$('pop').hidden && !e.target.closest('#pop,#stage')) { closePop(); clearSel() } });
 
 /* ---------- toolbar ---------- */
 function drawTools() {
@@ -656,6 +657,65 @@ $('more').onclick = () => {
     closeMenu(); if (a === 'fit') { userZoom(fitWidth()); centre() } else if (a === 'save') exportPdf(); else if (a === 'tp' || a === 'ta') copyText(a === 'ta'); else setPaper(a);
   });
 };
+
+/* ---------- auto-highlight: ChatGPT picks the phrases, the page colors them ---------- */
+const KINDS = ['Definition', 'Treatment', 'Diagnosis', 'Signs and symptoms', 'Cause or risk factor'];
+const customKinds = () => names.map((n, i) => n !== COLORS[i].n ? i : -1).filter(i => i >= 0);
+const autoKinds = () => customKinds().length ? customKinds().map(i => [i, names[i]]) : KINDS.map((n, i) => [i, n]);
+const bare = s => s.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const pageLines = ws => ws.reduce((s, w, i) => s + (!i ? '' : !sameLine(ws[i - 1], w) ? '\n' : ws[i - 1].g !== w.g ? ' ' : '') + w.s, '');
+function findWords(ws, quote) {
+  const q = bare(quote); if (q.length < 3) return null;
+  let text = ''; const at = [];
+  ws.forEach((w, i) => { for (const ch of bare(w.s)) { text += ch; at.push(i) } });
+  const k = text.indexOf(q); return k < 0 ? null : ws.slice(at[k], at[k + q.length - 1] + 1);
+}
+const covered = (p, ws) => { const R = cur.s.marks(p).filter(([, m]) => TEXT.has(m.t)).flatMap(([, m]) => rects(m)); return ws.some(w => { const x = (w.x + w.X) / 2, y = (w.y + w.Y) / 2; return R.some(r => x >= r.x && x <= r.X && y >= r.y && y <= r.Y) }) };
+const gptPrompt = () => `Highlight the lecture I am studying for medical exams. Pick only the high-yield facts, at most 8 per page. Each gets one category:
+${autoKinds().map(([, n], k) => `${k + 1} = ${n}`).join('\n')}
+Reply with only a code block, one highlight per line, in the form:
+number | exact phrase copied from the lecture
+Copy each phrase word for word (a short phrase or one sentence, keeping words like "not" or "except"). Never reword it.`;
+// accepts "2 | phrase", table rows and bulleted or bold variations
+function readAnswer(t, kinds) {
+  const out = [];
+  for (const line of t.split('\n')) {
+    const m = line.replace(/\*\*|`/g, '').match(/^[\s|>•*-]*(\d)\s*[|｜]\s*(.+?)[\s|]*$/); if (!m) continue;
+    const kind = kinds[m[1] - 1]; if (kind) out.push({c: kind[0], q: m[2].replace(/^["“]|["”]$/g, '')});
+  }
+  return out;
+}
+async function applyAnswer(text) {
+  const me = cur, found = readAnswer(text, autoKinds());
+  if (!found.length) return toast('No highlights found in that text. Paste the lines that look like "2 | phrase".', 6000);
+  toast('Highlighting…', 60000); await allText(me); if (cur !== me) return;
+  const ops = [], used = new Set(); let missed = 0, already = 0;
+  for (const h of found) {
+    let hit = false, taken = false;
+    for (let p = 1; p <= me.d.pages && !hit; p++) {
+      const ws = findWords(me.words[p] || [], h.q); if (!ws) continue;
+      if (covered(p, ws) || ws.some(w => used.has(w))) { taken = true; continue }
+      ws.forEach(w => used.add(w)); hit = true;
+      ops.push({p, id: 'm' + newId(), a: null, b: {t: 'hl', c: h.c, w: width, s: toText(ws), n: '', k: Date.now(), r: toRects(ws), au: 1}});
+    }
+    if (!hit) taken ? already++ : missed++;
+  }
+  apply(ops);
+  toast([`${ops.length} highlight${ops.length === 1 ? '' : 's'} added.`, already ? `${already} already marked.` : '', missed ? `${missed} not found in this PDF.` : ''].filter(Boolean).join(' '), 7000);
+}
+function nameKinds() { if (!customKinds().length) { names = COLORS.map((c, i) => KINDS[i] || c.n); drawTools(); drawKey(); db.doc('settings/key').set({names: [...names]}).catch(() => {}) } }
+$('auto').onclick = () => {
+  if (!$('menu').hidden) return closeMenu(); closePop(); clearSel();
+  openMenu($('auto'), `<button data-a="ask">1. Copy the prompt for ChatGPT</button><button data-a="paste">2. Paste ChatGPT's answer</button><button data-a="full">Copy prompt with all the text</button><hr><p class="keys">${autoKinds().map(([i, n]) => `<i class="sw" style="background:${COLORS[i].h}"></i>${esc(n)}`).join('<br>')}<br><br>Rename colors in the side panel to change these. Check the results.</p><hr><button data-a="rm">Remove auto-highlights</button>`, async a => {
+    closeMenu(); const me = cur;
+    if (a === 'ask') { nameKinds(); copy(gptPrompt()) }
+    else if (a === 'full') { nameKinds(); toast('Getting the text…', 60000); await allText(me); if (cur === me) copy(gptPrompt() + '\n\nThe lecture:\n' + Array.from({length: me.d.pages}, (_, i) => `\nPage ${i + 1}\n${me.text[i + 1] || '(image only)'}`).join('\n')) }
+    else if (a === 'paste') { $('pasteT').value = ''; $('paste').showModal(); $('pasteT').focus() }
+    else { const ops = []; for (let p = 1; p <= cur.d.pages; p++) for (const [id, m] of cur.s.marks(p)) if (m.au) ops.push({p, id, a: m, b: null}); apply(ops); toast(ops.length ? 'Auto-highlights removed. Undo brings them back.' : 'There are no auto-highlights in this PDF.') }
+  });
+};
+$('pasteNo').onclick = () => $('paste').close();
+$('pasteGo').onclick = () => { const t = $('pasteT').value; $('paste').close(); if (cur) applyAnswer(t) };
 
 /* ---------- side panel ---------- */
 let tab = 'marks', off = new Set(), panelT;
@@ -751,7 +811,7 @@ async function exportPdf() {
 
 /* ---------- keys, files, start ---------- */
 addEventListener('keydown', e => {
-  if (!cur || /INPUT|TEXTAREA/.test(e.target.tagName) || $('dlg').open) { if (e.key === 'Escape') closePop(); return }
+  if (!cur || /INPUT|TEXTAREA/.test(e.target.tagName) || $('dlg').open || $('paste').open) { if (e.key === 'Escape') closePop(); return }
   const k = e.key.toLowerCase();
   if (e.metaKey || e.ctrlKey) {
     if (k === 'z') { e.preventDefault(); e.shiftKey ? step(redo, undo) : step(undo, redo) } else if (k === 'y') { e.preventDefault(); step(redo, undo) }

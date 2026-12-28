@@ -32,6 +32,7 @@ svg{display:block}
 #menu{max-height:calc(100vh - 16px);overflow:auto}
 .keys{margin:0;padding:4px 12px;font-size:13px;line-height:1.5}
 @media(hover:hover) and (pointer:fine){#tools .c,#pop .dot{position:relative}#tools .c::after,#pop .dot::after{content:attr(data-n);position:absolute;inset:0;display:grid;place-items:center;font-size:12px;font-weight:700;color:#221748;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff;pointer-events:none}}
+.sw{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px}
 </style>
 </head>
 <body>
@@ -192,6 +193,7 @@ dialog div{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
     <label id="pg"><input id="pgN" inputmode="numeric" aria-label="Page number"><b id="pgT" style="font-weight:500"></b></label>
     <button id="zoomO" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
     <button id="zoomI" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M6 12h12M12 6v12"/></svg></button>
+    <button id="auto" aria-label="Auto-highlight" title="Auto-highlight with ChatGPT" style="padding:0 10px;color:var(--pink)">Auto</button>
     <button id="more" aria-label="View and export" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
     <button id="side" aria-label="Marks, search and contents" aria-expanded="false"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16M17 9h1M17 13h1"/></svg></button>
   </div>
@@ -211,6 +213,7 @@ dialog div{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
 <div id="menu" hidden></div>
 <div id="toast" role="status" hidden></div>
 <dialog id="dlg"></dialog>
+<dialog id="paste"><h2>Paste ChatGPT's answer</h2><p>Paste the lines that look like "2 | phrase".</p><textarea id="pasteT" rows="9" aria-label="ChatGPT's answer" style="width:100%;font:14px/1.5 monospace;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--bar);color:var(--ink)"></textarea><div><button class="btn" id="pasteNo">Cancel</button><button class="btn main" id="pasteGo">Highlight</button></div></dialog>
 <script src="local.js"></script>
 <script src="lib/pdf.min.js"></script>
 <script src="app.js"></script>
