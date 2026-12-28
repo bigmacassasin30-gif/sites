@@ -577,7 +577,7 @@ stage.addEventListener('contextmenu', e => e.preventDefault());
 
 /* ---------- pop-ups ---------- */
 let popAt = null, popEnd = null;
-const dots = c => COLORS.map((k, i) => `<button class="dot" data-c="${i}" style="--c:${k.h}" aria-label="${esc(names[i])}" aria-pressed="${i === c}"></button>`).join('');
+const dots = c => COLORS.map((k, i) => `<button class="dot" data-c="${i}" data-n="${i + 1}" style="--c:${k.h}" aria-label="${esc(names[i])}" aria-pressed="${i === c}"></button>`).join('');
 const icon = (t, c) => `<svg viewBox="0 0 28 28" style="--c:${COLORS[c].h};--l:${COLORS[c].l}">${TOOLS[t][1]}</svg>`;
 const kinds = (t, c) => [...TEXT].map(k => `<button data-k="${k}" aria-label="${TOOLS[k][0]}" aria-pressed="${k === t}">${icon(k, c)}</button>`).join('');
 function placePop() {
@@ -635,7 +635,7 @@ function drawTools() {
   const at = $('tools').scrollLeft;
   const c = COLORS[color], v = `--c:${c.h};--l:${c.l}`, sized = ['ul', 'sq', 'st', 'bx', 'pen', 'brush'].includes(tool);
   $('tools').innerHTML = Object.entries(TOOLS).map(([k, t]) => `<button class="t" data-tool="${k}" style="${v}" aria-pressed="${k === tool}" aria-label="${t[0]}" title="${t[0]} (${t[2]})"><svg viewBox="0 0 28 28">${t[1]}</svg><span>${t[0]}</span></button>`).join('')
-    + '<i></i>' + COLORS.map((k, i) => `<button class="c" data-color="${i}" style="--c:${tool === 'pen' || (sized && tool !== 'brush') ? k.l : k.h}" aria-pressed="${i === color}" aria-label="${esc(names[i])}" title="${esc(names[i])} (${i + 1})"></button>`).join('')
+    + '<i></i>' + COLORS.map((k, i) => `<button class="c" data-color="${i}" data-n="${i + 1}" style="--c:${tool === 'pen' || (sized && tool !== 'brush') ? k.l : k.h}" aria-pressed="${i === color}" aria-label="${esc(names[i])}" title="${esc(names[i])} (${i + 1})"></button>`).join('')
     + `<i></i><button class="w" id="thick" style="--s:${[3, 6, 11][width]}px" aria-label="Thickness: ${['thin', 'medium', 'thick'][width]}. Press to change" title="Thickness" ${sized ? '' : 'disabled'}></button>`;
   $('tools').scrollLeft = at; stage.dataset.tool = tool; drawUndo();
 }
@@ -651,7 +651,7 @@ $('pgN').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
 const setPaper = p => { pagesEl.className = p === 'plain' ? '' : p; local.set('paper', p) };
 $('more').onclick = () => {
   if (!$('menu').hidden) return closeMenu(); closePop(); $('more').setAttribute('aria-expanded', true); const p = local.get('paper', 'plain');
-  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label>${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}`, a => {
+  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label>${matchMedia('(pointer:fine)').matches ? `<hr><p class="keys"><b>Keys:</b> 1–7 colors (also colors selected text) · ${Object.values(TOOLS).map(t => `${t[2]} ${t[0].toLowerCase()}`).join(' · ')}</p>` : ''}${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}`, a => {
     if (a === 'in' || a === 'out') return userZoom(a === 'in' ? zoom * 1.2 : zoom / 1.2);
     closeMenu(); if (a === 'fit') { userZoom(fitWidth()); centre() } else if (a === 'save') exportPdf(); else if (a === 'tp' || a === 'ta') copyText(a === 'ta'); else setPaper(a);
   });
@@ -760,7 +760,7 @@ addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape') { closePop(); clearSel(); closeMenu(); setTool({tool: 'read'}) }
-  else if (k >= '1' && k <= '7') setTool({color: k - 1});
+  else if (k >= '1' && k <= '7') { const dot = !$('pop').hidden && $('pop').querySelector(`.dot[data-c="${k - 1}"]`); if (dot) dot.click(); else setTool({color: k - 1}) } // selected text or an open mark takes the color
   else if (k === 'arrowright') jump(Math.min(cur.page + 1, cur.d.pages)); else if (k === 'arrowleft') jump(Math.max(cur.page - 1, 1));
   else { const t = Object.keys(TOOLS).find(t => TOOLS[t][2].toLowerCase() === k); if (t) setTool({tool: t}) }
 });

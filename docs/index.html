@@ -30,6 +30,9 @@ input,textarea{font-size:16px;background:var(--bg);border:1.5px solid var(--line
 .btn.bad{background:var(--pink);color:light-dark(#fff,#221748)}
 svg{display:block}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#menu{max-height:calc(100vh - 16px);overflow:auto}
+.keys{margin:0;padding:4px 12px;font-size:13px;line-height:1.5}
+@media(hover:hover) and (pointer:fine){#tools .c,#pop .dot{position:relative}#tools .c::after,#pop .dot::after{content:attr(data-n);position:absolute;inset:0;display:grid;place-items:center;font-size:12px;font-weight:700;color:#221748;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff;pointer-events:none}}
 </style>
 </head>
 <body>
