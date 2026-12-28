@@ -692,9 +692,10 @@ const gptRules = () => {
   const kinds = autoKinds(), trap = kinds.findIndex(([, n]) => n === 'Easy to miss') + 1;
   return `HOW TO MARK
 Mark KEY WORDS only, never whole sentences or lines. Copy the sentence (or up to 15 words of it) word for word from the lecture, and put [[ ]] around just the 1 to 4 words that would be the answer to an exam question.
-Good: The drug of choice for stable SVT is [[adenosine]] given as a [[6 mg]] rapid push
+Good: The drug of choice for [[stable SVT]] is [[adenosine]] given as a [[6 mg]] rapid push
 Bad: [[The drug of choice for stable SVT is adenosine given as a 6 mg rapid push]]
 - Bracket each key word separately. Leave verbs and filler outside.
+- The highlights must make sense on their own: also bracket the topic they belong to (the disease, drug, test or finding), so that [[adenosine]] is never marked without [[stable SVT]].
 - Keep "not", "except", "never" or "contraindicated" inside the brackets when they change the meaning.
 - For a table or list, copy the words of that row or bullet.
 - Never reword, correct, shorten or add facts from outside the lecture. If something in it looks wrong, still copy it as written, and tell me after the code block.
@@ -705,10 +706,13 @@ ${trap ? `Use ${trap} for any easy-to-miss detail, even when it also fits anothe
 
 ANSWER FORMAT
 One code block, one line each: category | page | sentence with [[key words]]
-2 | p12 | for stable SVT is [[adenosine]] given as a [[6 mg]] rapid push
+2 | p12 | for [[stable SVT]] is [[adenosine]] given as a [[6 mg]] rapid push
 Use the page numbers of the PDF.`;
 };
 const gptPrompt = () => `You are a medical school professor who writes board-style exam questions. Go through my lecture "${cur.d.name}" (${cur.d.pages} pages) and mark everything I could be tested on. Read it page by page, from the first page to the last, including tables, footnotes, boxes and the ends of lists. Do not skip a page or summarize.
+
+GOAL
+If these highlights were the ONLY thing I knew about this lecture, I should still ace the exam. Every question a professor could fairly write from it must be answerable from the highlighted words alone.
 
 WHAT TO MARK
 1. Most important: definitions, mechanisms, hallmark or pathognomonic findings, first-line treatment, drug of choice, gold standard and best initial test, diagnostic criteria.
@@ -720,14 +724,14 @@ Do not mark titles, objectives, references, filler or common knowledge. If every
 ${gptRules()}
 
 BEFORE YOU ANSWER
-Go back over every page and check for missed numbers, exceptions, contraindications, table rows and the last items of lists. Add what you find. Check that each line is copied exactly.
+Test the goal: for each page, write yourself the likely exam questions (do not show them) and check that the highlighted words alone answer each one. Then go back over every page for missed numbers, exceptions, contraindications, table rows and the last items of lists. Add what you find. Check that each line is copied exactly.
 If the whole lecture does not fit in one reply, do as many full pages as you can without cutting corners, then write under the code block "NEXT: page __". When I say "continue", go on from that page in the same format.
 If you can only see part of the lecture, tell me which pages you could not read. Never guess what they say.`;
 // second pass: shows ChatGPT what is already marked and asks only for what was missed
 function gptCheck() {
   const list = [], none = [];
   for (let p = 1; p <= cur.d.pages; p++) { const got = cur.s.marks(p).filter(([, m]) => m.s).map(([, m]) => m.s); if (got.length) list.push(`p${p}: ${got.join('; ')}`); else if (cur.words[p]?.length) none.push(p) }
-  return `Check my highlights of the lecture "${cur.d.name}" (${cur.d.pages} pages) for medical exams. Be a strict professor: find what was MISSED. Read every page again and compare it with the list at the end.
+  return `Check my highlights of the lecture "${cur.d.name}" (${cur.d.pages} pages) for medical exams. Be a strict professor: find what was MISSED. The goal: if these highlights were the ONLY thing I knew about this lecture, I should still ace the exam. For each page, think of the questions a professor could write from it, and mark the answer to any question my highlights cannot answer yet. Read every page again and compare it with the list at the end.
 Look above all for exceptions, contraindications, "not" and "except" statements, numbers, cutoffs, doses, units, "most common", "first-line" and "gold standard" statements, side effects, special groups, features that separate look-alike conditions, table rows, footnotes and the last items of lists.
 Give only new highlights. Do not repeat what is on the list, and do not pad: if a page is complete, skip it.
 ${none.length ? `Pages with nothing marked yet, check these first: ${none.join(', ')}\n` : ''}
