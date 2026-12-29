@@ -3,7 +3,7 @@
    Saved data (artifact database):
      docs/<docId>            {name, asset, thumb, size, pages, sizes:[{w,h,n}], added, opened, page, counts}
      docs/<docId>/pages/p<n> {marks:{<markId>: mark | null}}   null = erased
-     settings/key            {names:[7 strings]}                 what each color means
+     settings/key            {names:[7 strings], colors:[7 hex or null]}  what each color means and looks like
    mark: {t:type, c:color 0-6, w:width 0-2, r:[{x,y,X,Y}] or p:[x*10,y*10,…], s:text, n:note, k:created}
    Coordinates are in PDF points from the top left of the page as displayed. */
 {
@@ -14,6 +14,21 @@ const COLORS = [
   {n: 'Blue', h: '#93dbff', l: '#1273d1'}, {n: 'Pink', h: '#ffa3d0', l: '#d8175f'},
   {n: 'Orange', h: '#ffc170', l: '#e2620a'}, {n: 'Purple', h: '#d2b6ff', l: '#7437dc'},
   {n: 'Black', h: '#d6d6d6', l: '#1c1c1c'}];
+const BASE = COLORS.map(c => ({...c}));
+const SWATCHES = ['#ffe83a', '#d3f26b', '#93ee8c', '#8ff0cf', '#7fe5ea', '#93dbff', '#b3c0ff', '#d2b6ff', '#ffa3d0', '#ff9f9f', '#ffb59a', '#ffc170', '#e6cfa8', '#d6d6d6'];
+const isHex = h => /^#[0-9a-f]{6}$/i.test(h || '');
+// any color works: the highlight is lightened until text stays readable under it, the line color darkened until it shows on white
+function shades(hex) {
+  hex = hex.toLowerCase(); const same = BASE.find(b => b.h === hex); if (same) return {...same, p: hex};
+  const v = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255), M = Math.max(...v), m = Math.min(...v), D = M - m, L = (M + m) / 2, S = D ? D / (1 - Math.abs(2 * L - 1)) : 0;
+  const H = !D ? 0 : 60 * (M === v[0] ? ((v[1] - v[2]) / D + 6) % 6 : M === v[1] ? (v[2] - v[0]) / D + 2 : (v[0] - v[1]) / D + 4);
+  const rgb = (s, l) => [0, 8, 4].map(n => { const k = (n + H / 30) % 12; return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)) }), lum = c => { const [a, b, d] = c.map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4); return .2126 * a + .7152 * b + .0722 * d };
+  const out = c => '#' + c.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join(''), gray = S < .12;
+  let hl = L, ln = gray ? Math.min(L, .15) : L; const ls = gray ? 0 : Math.max(S, .7);
+  while (hl < .93 && lum(rgb(S, hl)) < .52) hl += .01; while (ln > .05 && lum(rgb(ls, ln)) > .27) ln -= .01;
+  const n = gray ? (L < .3 ? 'Black' : 'Gray') : H < 14 || H >= 345 ? 'Red' : H < 42 ? 'Orange' : H < 66 ? 'Yellow' : H < 95 ? 'Lime' : H < 160 ? 'Green' : H < 192 ? 'Teal' : H < 250 ? 'Blue' : H < 292 ? 'Purple' : 'Pink';
+  return {n, h: out(rgb(S, hl)), l: out(rgb(ls, ln)), p: hex};
+}
 const letter = '<path d="M7 19 14 4l7 15M9.500 14h9" transform="translate(0 1)"/>';
 const TOOLS = {
   read: ['Read and select', '<path d="M6 4l5 16 2.500-6.500L20 11z"/>', 'V'],
@@ -39,6 +54,8 @@ lib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
 const loadPdf = data => lib.getDocument({data, isEvalSupported: false}).promise;
 
 let db = null, assets = null, downloads = null, library = [], names = COLORS.map(c => c.n);
+const saveKey = () => db.doc('settings/key').set({names: [...names], colors: COLORS.map(c => c.p || null)});
+function useColor(i, hex) { const old = COLORS[i].n; delete COLORS[i].p; Object.assign(COLORS[i], isHex(hex) ? shades(hex) : BASE[i]); if (COLORS[i].p === BASE[i].h) delete COLORS[i].p; if (names[i] === old) names[i] = COLORS[i].n }
 let toastT;
 function toast(t, ms = 3800) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $('toast').hidden = true, ms) }
 function ask(title, text, yes, {bad, value} = {}) {
@@ -184,7 +201,7 @@ async function saveBackup(list) {
   toast('Preparing the backup…', 60000);
   try {
     if (!window.fflate) await script('lib/fflate.js');
-    const files = {}, out = {app: 'pdf-highlighter', version: 1, saved: new Date().toISOString(), names, docs: []};
+    const files = {}, out = {app: 'pdf-highlighter', version: 1, saved: new Date().toISOString(), names, colors: COLORS.map(c => c.p || null), docs: []};
     for (const d of list) {
       files[`${d.id}.pdf`] = new Uint8Array((await assets.open(d.asset)).buf); const marks = {};
       for (const p of (await db.collection(`docs/${d.id}/pages`).get()).docs) marks[p.id.slice(1)] = p.data().marks || {};
@@ -202,7 +219,7 @@ async function openBackup(f) {
     if (!window.fflate) await script('lib/fflate.js');
     const z = fflate.unzipSync(new Uint8Array(await f.arrayBuffer())), b = JSON.parse(new TextDecoder().decode(z['marks.json']));
     if (b.app !== 'pdf-highlighter' || !Array.isArray(b.docs)) throw Error('format');
-    if (Array.isArray(b.names) && names.every((x, i) => x === COLORS[i].n)) await db.doc('settings/key').set({names: COLORS.map((c, i) => String(b.names[i] || c.n).slice(0, 40))});
+    if (Array.isArray(b.names) && names.every((x, i) => x === COLORS[i].n)) await db.doc('settings/key').set({names: COLORS.map((c, i) => String(b.names[i] || c.n).slice(0, 40)), colors: COLORS.map((c, i) => c.p || (Array.isArray(b.colors) && isHex(b.colors[i]) ? b.colors[i] : null))});
     for (const d of b.docs) {
       if (!/^d\w{6,30}$/.test(d?.id) || !z[d.id + '.pdf']) continue;
       const name = String(d.name || 'Untitled').slice(0, 200), old = library.find(x => x.id === d.id);
@@ -268,6 +285,7 @@ async function openDoc(id, at) {
   saveMeta(id, {opened: Date.now()}); fillPanel(); stage.focus({preventScroll: true}); allText(me);
 }
 function closeDoc() {
+  stopMove(); $('cust').close();
   $('paste').close();
   const c = cur; if (!c) return;
   closePop(); closeMenu(); clearSel(); sendMeta(); cur = null;
@@ -305,7 +323,17 @@ function setZoom(z, cx, cy) {
   stage.scrollLeft += q.left + fx * q.width - cx; stage.scrollTop += q.top + fy * q.height - cy;
   clearTimeout(zoomT); zoomT = setTimeout(() => { if (cur) { draw() } }, 160); closePop();
 }
-const userZoom = (z, x, y) => { setZoom(z, x, y); keepZoom() };
+const userZoom = (z, x, y) => { if (lock) return toast('The page is locked. Press the lock to free it.', 2500); setZoom(z, x, y); keepZoom() };
+// 0 free, 1 only up and down, 2 nothing moves
+let lock = 0;
+function setLock(n, say = true) {
+  lock = n; stage.dataset.lock = n; $('lock').setAttribute('aria-pressed', !!n); $('steps').hidden = n !== 2; local.set('lock', n);
+  const t = ['Page unlocked', 'Zoom and sideways movement locked. Up and down still works.', 'Page fully locked. Use the arrows to move.'][n];
+  $('lock').title = $('lock').ariaLabel = ['Lock the page', 'Locked: up and down only', 'Fully locked'][n]; $('lock').querySelector('.sh').setAttribute('d', n ? 'M8 11V8a4 4 0 0 1 8 0v3' : 'M8 11V7a4 4 0 0 1 7.500-2'); $('lock').querySelector('.dt').setAttribute('d', n === 1 ? 'M12 13v5M10 14.500l2-2 2 2M10 16.500l2 2 2-2' : n ? 'M12 14.500v2' : '');
+  if (say) toast(t, 2600);
+}
+$('lock').onclick = () => setLock((lock + 1) % 3);
+$('steps').onclick = e => { const b = e.target.closest('button'); if (b) { closePop(); clearSel(); stage.scrollTop += b.dataset.d * stage.clientHeight * .85 } };
 function jump(p, dy = 0) { const s = cur?.sheets[p]; if (!s) return; stage.scrollTop = s.offsetTop - 10 + dy * zoom; if (s.offsetWidth <= stage.clientWidth) centre(); cur.page = p; $('pgN').value = p; setTitle(); draw() }
 function sheetAt(x, y) {
   let best = null, bd = 12;
@@ -446,7 +474,7 @@ function bounds(m) {
 }
 function drawMarks(p) {
   const s = cur?.sheets[p]; if (!s) return; let a = '', b = '';
-  for (const [, m] of cur.s.marks(p)) { const [h, o] = svgOf(m); a += h; b += o }
+  for (const [id, m] of cur.s.marks(p)) { if (id === cur.hide) continue; const [h, o] = svgOf(m); a += h; b += o }
   s.querySelector('.hl').innerHTML = a + (cur.temp?.p === p ? cur.temp.hl : ''); s.querySelector('.ov').innerHTML = b + (cur.temp?.p === p ? cur.temp.ov : '');
 }
 function hitMark(p, x, y, pad = 3) {
@@ -479,7 +507,21 @@ function addText(p, t, ws, r = toRects(ws), c = color) {
 }
 
 /* ---------- pointer input ---------- */
-let drag = null, pinch = null;
+let drag = null, pinch = null, moving = null, tapOne = null, twoTap = local.get('twoTap', true);
+function stopMove() { if (moving) { moving = null; $('toast').hidden = true } }
+function startMove(p, id) { const m = cur.s.marks(p).find(x => x[0] === id)?.[1]; if (!m) return; moving = {p, id, m, words: TEXT.has(m.t) && !!m.s}; toast(moving.words ? 'Drag across the words it should cover. Tap to cancel.' : 'Drag to move it. Tap to cancel.', 60000) }
+function shifted(m, dx, dy) {
+  const q = cur.sheets[drag.p].style, b = m.p ? bounds(m) : {x: Math.min(...rects(m).map(r => r.x)), y: Math.min(...rects(m).map(r => r.y)), X: Math.max(...rects(m).map(r => r.X)), Y: Math.max(...rects(m).map(r => r.Y))}, r = v => Math.round(v * 10) / 10;
+  dx = r(clamp(dx, -b.x, Math.max(-b.x, +q.getPropertyValue('--w') - b.X))); dy = r(clamp(dy, -b.y, Math.max(-b.y, +q.getPropertyValue('--h') - b.Y)));
+  return m.p ? {...m, p: m.p.map((v, i) => Math.round(v + (i % 2 ? dy : dx) * 10))} : {...m, r: rects(m).map(o => ({x: r(o.x + dx), y: r(o.y + dy), X: r(o.X + dx), Y: r(o.Y + dy)}))};
+}
+async function endMove(g) {
+  const v = g.mv; stopMove(); if (g.moved && v.words && !cur.words[g.p]) { await getWords(g.p); if (drag !== g) return }
+  const m = g.moved ? current() : null; drag = null; cur.temp = null; cur.hide = null; drawMarks(v.p); drawMarks(g.p);
+  if (!m || (v.words && !m.ws?.length)) return;
+  const b = v.words ? {...v.m, r: m.r, s: toText(m.ws), au: 0} : {...m, au: 0};
+  apply(g.p === v.p ? [{p: v.p, id: v.id, a: v.m, b}] : [{p: v.p, id: v.id, a: v.m, b: null}, {p: g.p, id: 'm' + newId(), a: null, b}]);
+}
 const ptIn = (sheet, e) => { const r = sheet.getBoundingClientRect(); return {x: (e.clientX - r.left) / zoom, y: (e.clientY - r.top) / zoom} };
 const fingerDraws = () => fingers !== false;
 const marks = e => e.pointerType !== 'touch' || (tool !== 'read' && fingerDraws());
@@ -491,7 +533,8 @@ stage.addEventListener('pointerdown', e => {
   if (e.pointerType === 'pen' && fingers === null) { fingers = false; local.set('fingers', false); toast('Pencil detected: fingers now scroll while the Pencil marks. Change this in the menu.', 5000) }
   const sheet = sheetAt(e.clientX, e.clientY); if (!sheet) return;
   const p = +sheet.dataset.p, a = ptIn(sheet, e);
-  drag = {id: e.pointerId, p, sheet, a, b: a, sx: e.clientX, sy: e.clientY, t: Date.now(), moved: false, tool: marks(e) ? tool : 'tap', touch: e.pointerType === 'touch', ops: []};
+  drag = {id: e.pointerId, p, sheet, a, b: a, sx: e.clientX, sy: e.clientY, t: Date.now(), moved: false, tool: moving ? (moving.words ? moving.m.t : 'move') : marks(e) ? tool : 'tap', touch: e.pointerType === 'touch', ops: [], depth: undo.length};
+  if (moving) { if (!moving.words && moving.p !== p) { drag = null; return toast(`Drag it on page ${moving.p}, where it is now.`, 4000) } drag.mv = moving; cur.hide = moving.id; drawMarks(moving.p) }
   if (drag.tool === 'tap') return;
   try { stage.setPointerCapture(e.pointerId) } catch {}
   getWords(p);
@@ -503,7 +546,7 @@ stage.addEventListener('pointermove', e => {
   if (!drag || e.pointerId !== drag.id) return;
   if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < (drag.pts ? 1 : 5)) return;
   drag.moved = true;
-  if (drag.tool === 'pan') { stage.scrollLeft -= e.clientX - (drag.lx ?? drag.sx); stage.scrollTop -= e.clientY - (drag.ly ?? drag.sy); drag.lx = e.clientX; drag.ly = e.clientY; return }
+  if (drag.tool === 'pan') { if (lock === 2) return; if (!lock) stage.scrollLeft -= e.clientX - (drag.lx ?? drag.sx); stage.scrollTop -= e.clientY - (drag.ly ?? drag.sy); drag.lx = e.clientX; drag.ly = e.clientY; return }
   if (drag.pts) for (const q of e.getCoalescedEvents?.() || []) addPt(q);
   if (drag.pts) addPt(e);
   drag.b = ptIn(drag.sheet, e);
@@ -514,6 +557,7 @@ function addPt(e) { const q = ptIn(drag.sheet, e), x = Math.round(q.x * 10), y =
 function rub(q) { const h = hitMark(drag.p, q.x, q.y, 4); if (h) { const op = {p: drag.p, id: h[0], a: h[1], b: null}; drag.ops.push(op); apply([op], false) } }
 function current() {
   const {tool: t, p, a, b} = drag, ws = cur.words[p];
+  if (t === 'move') return shifted(drag.mv.m, b.x - a.x, b.y - a.y);
   if (drag.pts) return {t, p: drag.pts};
   const box = {x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), X: Math.max(a.x, b.x), Y: Math.max(a.y, b.y)};
   if (t === 'area') return {t, r: [box]};
@@ -526,7 +570,7 @@ function current() {
 }
 function preview() {
   const m = current(); if (!m) return; const p = drag.p, old = cur.temp?.p;
-  const [hl, ov] = svgOf({c: m.t === 'read' ? 5 : color, w: width, ...m, t: m.t === 'read' ? 'hl' : m.t});
+  const [hl, ov] = svgOf({c: m.t === 'read' ? 5 : color, w: width, ...(drag.mv ? {c: drag.mv.m.c, w: drag.mv.m.w} : {}), ...m, t: m.t === 'read' ? 'hl' : m.t});
   cur.temp = {p, hl, ov};
   // draw only the moving mark while dragging
   const s = drag.sheet; for (const [cls, h] of [['hl', hl], ['ov', ov]]) { const g = s.querySelector('.' + cls); let t = g.querySelector('.tmp'); if (!t) { t = document.createElementNS('http://www.w3.org/2000/svg', 'g'); t.setAttribute('class', 'tmp'); g.append(t) } t.innerHTML = h }
@@ -536,6 +580,14 @@ async function finish(e) {
   if (!drag || e.pointerId !== drag.id) return;
   const g = drag, tap = !g.moved && Date.now() - g.t < 600;
   if (g.f) cancelAnimationFrame(g.f);
+  if (g.mv) return endMove(g);
+  // two quick taps of the Pencil tip swap the eraser with the last tool, and undo whatever the taps themselves did
+  if (e.pointerType === 'pen' && twoTap && g.tool !== 'note' && Date.now() - g.t < 300 && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) < 8) {
+    const one = tapOne; tapOne = {t: Date.now(), x: g.sx, y: g.sy, tool, depth: g.depth};
+    if (one && one.tool === tool && Date.now() - one.t < 450 && Math.hypot(g.sx - one.x, g.sy - one.y) < (tool === 'pen' ? 9 : 28)) {
+      tapOne = null; drag = null; if (g.ops.length) undo.push(g.ops); drop(); closePop(); clearSel(); let undid = false; while (undo.length > one.depth) { step(undo, redo); undid = true } if (undid) { redo = []; drawUndo() } return swapEraser();
+    }
+  } else if (e.pointerType === 'pen') tapOne = null;
   if (g.tool === 'erase') { drag = null; if (g.ops.length) { undo.push(g.ops); redo = []; drawUndo() } return }
   if (g.tool === 'note' && !g.moved) { drag = null; const h = hitMark(g.p, g.a.x, g.a.y); if (h) return openMark(g.p, h[0]); const id = addMark(g.p, {t: 'note', r: [{x: g.a.x - 2, y: g.a.y - 2, X: g.a.x + 18, Y: g.a.y + 18}]}); return openMark(g.p, id, true) }
   if (!g.moved && !(g.pts && !g.touch && g.tool === 'pen')) { drag = null; drop(); if (tap) { const h = hitMark(g.p, g.a.x, g.a.y, g.touch ? 6 : 3); if (h) openMark(g.p, h[0]) } return }
@@ -550,7 +602,7 @@ async function finish(e) {
 function preview2() { const [hl] = svgOf({t: 'hl', c: 5, r: sel.r}); cur.temp = {p: sel.p, hl, ov: ''}; drawMarks(sel.p); nativeSel(sel.p, sel.ws) }
 function clearSel() { if (sel) { sel = null; drop(); getSelection().removeAllRanges() } }
 stage.addEventListener('pointerup', finish);
-function cancelDrag() { if (!drag) return; const g = drag; drag = null; if (g.ops.length) { undo.push(g.ops); drawUndo() } if (cur) { cur.temp = null; drawMarks(g.p) } }
+function cancelDrag() { if (!drag) return; const g = drag; drag = null; if (g.ops.length) { undo.push(g.ops); drawUndo() } if (cur) { cur.temp = null; cur.hide = null; drawMarks(g.p); if (g.mv) drawMarks(g.mv.p) } }
 stage.addEventListener('pointercancel', e => { if (drag?.id === e.pointerId) cancelDrag() });
 
 /* touch: Pencil and marking fingers must not scroll; two fingers pan and zoom */
@@ -558,21 +610,21 @@ const mid = t => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].client
 const stylus = t => t.touchType === 'stylus';
 stage.addEventListener('touchstart', e => {
   const T = [...e.touches], pen = T.some(stylus);
-  if (T.length === 2 && !pen && e.cancelable) { e.preventDefault(); cancelDrag(); const [x, y, d] = mid(T); pinch = {x, y, d, z: zoom}; return }
+  if (T.length === 2 && !pen && e.cancelable) { e.preventDefault(); cancelDrag(); if (lock === 2) return; const [x, y, d] = mid(T); pinch = {x, y, d, z: zoom}; return }
   if (e.cancelable && (pen || (drag && drag.tool !== 'tap' && drag.tool !== 'pan'))) e.preventDefault();
 }, {passive: false});
 let pinchF;
 stage.addEventListener('touchmove', e => {
   if (pinch && e.touches.length >= 2) {
     if (e.cancelable) e.preventDefault(); const [x, y, d] = mid(e.touches); pinch.n = [x, y, d];
-    pinchF ||= requestAnimationFrame(() => { pinchF = 0; if (!pinch) return; const [x, y, d] = pinch.n; stage.scrollLeft -= x - pinch.x; stage.scrollTop -= y - pinch.y; pinch.x = x; pinch.y = y; const z = pinch.z * d / pinch.d; if (Math.abs(z / zoom - 1) > .01) setZoom(z, x, y) });
-  } else if (drag && drag.tool !== 'tap' && e.cancelable) e.preventDefault();
+    pinchF ||= requestAnimationFrame(() => { pinchF = 0; if (!pinch) return; const [x, y, d] = pinch.n; if (!lock) stage.scrollLeft -= x - pinch.x; stage.scrollTop -= y - pinch.y; pinch.x = x; pinch.y = y; const z = pinch.z * d / pinch.d; if (!lock && Math.abs(z / zoom - 1) > .01) setZoom(z, x, y) });
+  } else if ((lock === 2 || (drag && drag.tool !== 'tap')) && e.cancelable) e.preventDefault();
 }, {passive: false});
-const endPinch = e => { if (pinch && e.touches.length < 2) { pinch = null; keepZoom() } };
+const endPinch = e => { if (pinch && e.touches.length < 2) { pinch = null; if (!lock) keepZoom() } };
 stage.addEventListener('touchend', endPinch); stage.addEventListener('touchcancel', endPinch);
-stage.addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); userZoom(zoom * Math.exp(-clamp(e.deltaY, -60, 60) * .008), e.clientX, e.clientY) } }, {passive: false});
+stage.addEventListener('wheel', e => { if (lock && (lock === 2 || e.ctrlKey || e.metaKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) return e.preventDefault(); if (e.ctrlKey || e.metaKey) { e.preventDefault(); userZoom(zoom * Math.exp(-clamp(e.deltaY, -60, 60) * .008), e.clientX, e.clientY) } }, {passive: false});
 let gz = 0;
-stage.addEventListener('gesturestart', e => { e.preventDefault(); gz = pinch ? 0 : zoom });
+stage.addEventListener('gesturestart', e => { e.preventDefault(); gz = pinch || lock ? 0 : zoom });
 stage.addEventListener('gesturechange', e => { e.preventDefault(); if (gz && !pinch) userZoom(gz * e.scale, e.clientX, e.clientY) });
 stage.addEventListener('contextmenu', e => e.preventDefault());
 
@@ -607,7 +659,7 @@ function openMark(p, id, focus) {
   closePop(); const find = () => cur.s.marks(p).find(x => x[0] === id)?.[1]; const m0 = find(); if (!m0) return;
   const P = $('pop'), before = keep(m0); let t = null;
   const draw = () => { const m = find(); P.querySelector('#popR').innerHTML = `<div class="row">${dots(num(m.c))}</div>` + (TEXT.has(m.t) ? `<div class="row">${kinds(m.t, num(m.c))}</div>` : '') };
-  P.innerHTML = `<div id="popR"></div><textarea id="popN" placeholder="Add a note" aria-label="Note">${esc(m0.n)}</textarea><div class="row">${m0.s ? '<button data-a="copy">Copy text</button>' : '<span></span>'}<button data-a="del">Delete</button><button data-a="ok">Done</button></div>`;
+  P.innerHTML = `<div id="popR"></div><textarea id="popN" placeholder="Add a note" aria-label="Note">${esc(m0.n)}</textarea><div class="row">${m0.s ? '<button data-a="copy">Copy</button>' : '<span></span>'}<button data-a="move">Move</button><button data-a="del">Delete</button><button data-a="ok">Done</button></div>`;
   draw(); P.hidden = false; const b = bounds(m0); popAt = {p, b}; placePop();
   const saveNote = hist => { clearTimeout(t); t = null; const m = find(), v = P.querySelector('#popN').value; if (!m) return; if (v !== (m.n || '')) apply([{p, id, a: m, b: {...m, n: v}}], false); if (hist && v !== before.n) { undo.push([{p, id, a: {...m, n: before.n}, b: {...m, n: v}}]); redo = []; drawUndo() } };
   P.querySelector('#popN').oninput = () => { clearTimeout(t); t = setTimeout(() => saveNote(false), 700) };
@@ -617,6 +669,7 @@ function openMark(p, id, focus) {
     const b = e.target.closest('button'); if (!b) return; const m = find(); if (!m) return closePop();
     if (b.dataset.a === 'copy') return copy(m.s);
     if (b.dataset.a === 'ok') return closePop();
+    if (b.dataset.a === 'move') { closePop(); return startMove(p, id) }
     if (b.dataset.a === 'del') { popEnd = null; clearTimeout(t); closePop(); return apply([{p, id, a: m, b: null}]) }
     apply([{p, id, a: m, b: {...m, ...(b.dataset.c ? {c: +b.dataset.c} : {t: b.dataset.k})}}]); draw();
   };
@@ -624,25 +677,84 @@ function openMark(p, id, focus) {
 let menuDo = null;
 function openMenu(btn, html, run) {
   const M = $('menu'); M.innerHTML = html; M.hidden = false; menuDo = run; const r = btn.getBoundingClientRect();
-  M.style.left = clamp(r.right - M.offsetWidth, 8, innerWidth - M.offsetWidth - 8) + 'px'; M.style.top = clamp(r.bottom + 6, 8, Math.max(8, innerHeight - M.offsetHeight - 8)) + 'px';
+  const w = M.offsetWidth, h = M.offsetHeight, side = btn.inTools ? layout.dock : '';
+  M.style.left = clamp(side === 'left' ? r.right + 6 : side === 'right' ? r.left - w - 6 : r.right - w, 8, innerWidth - w - 8) + 'px'; M.style.top = clamp(side === 'bottom' ? r.top - h - 10 : side === 'left' || side === 'right' ? r.top : r.bottom + 6, 8, Math.max(8, innerHeight - h - 8)) + 'px';
 }
 function closeMenu() { $('menu').hidden = true; $('more').setAttribute('aria-expanded', false) }
 $('menu').onclick = e => { const b = e.target.closest('[data-a]'); if (b && b.tagName === 'BUTTON') menuDo(b.dataset.a) };
-$('menu').onchange = e => { fingers = e.target.checked; local.set('fingers', fingers) };
-document.addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.target.closest('#menu,#more,#auto,.more')) closeMenu(); if (!$('pop').hidden && !e.target.closest('#pop,#stage')) { closePop(); clearSel() } });
+$('menu').onchange = e => { if (e.target.id === 'fing') { fingers = e.target.checked; local.set('fingers', fingers) } if (e.target.id === 'dtap') { twoTap = e.target.checked; local.set('twoTap', twoTap) } };
+document.addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.target.closest('#menu,#tools .c,#more,#auto,.more')) closeMenu(); if (!$('pop').hidden && !e.target.closest('#pop,#stage')) { closePop(); clearSel() } });
 
 /* ---------- toolbar ---------- */
+const layout = {order: [], hide: [], dock: 'top', ...local.get('layout', {})};
+const toolList = () => { const o = layout.order.filter(k => TOOLS[k]); return [...o, ...Object.keys(TOOLS).filter(k => !o.includes(k))] };
+function saveLayout() { local.set('layout', layout); $('reader').dataset.dock = layout.dock; drawTools(); if (cur) draw() }
+const upright = () => layout.dock === 'left' || layout.dock === 'right';
+let held = null, heldEnd = 0; // a tool being dragged to a new place in the toolbar
 function drawTools() {
-  const at = $('tools').scrollLeft;
+  if (held?.on) return;
+  const at = $('tools').scrollLeft, atY = $('tools').scrollTop;
   const c = COLORS[color], v = `--c:${c.h};--l:${c.l}`, sized = ['ul', 'sq', 'st', 'bx', 'pen', 'brush'].includes(tool);
-  $('tools').innerHTML = Object.entries(TOOLS).map(([k, t]) => `<button class="t" data-tool="${k}" style="${v}" aria-pressed="${k === tool}" aria-label="${t[0]}" title="${t[0]} (${t[2]})"><svg viewBox="0 0 28 28">${t[1]}</svg><span>${t[0]}</span></button>`).join('')
-    + '<i></i>' + COLORS.map((k, i) => `<button class="c" data-color="${i}" data-n="${i + 1}" style="--c:${tool === 'pen' || (sized && tool !== 'brush') ? k.l : k.h}" aria-pressed="${i === color}" aria-label="${esc(names[i])}" title="${esc(names[i])} (${i + 1})"></button>`).join('')
+  $('tools').innerHTML = toolList().filter(k => k === tool || !layout.hide.includes(k)).map(k => [k, TOOLS[k]]).map(([k, t]) => `<button class="t" data-tool="${k}" style="${v}" aria-pressed="${k === tool}" aria-label="${t[0]}" title="${t[0]} (${t[2]})"><svg viewBox="0 0 28 28">${t[1]}</svg><span>${t[0]}</span></button>`).join('')
+    + '<i></i>' + COLORS.map((k, i) => `<button class="c" data-color="${i}" data-n="${i + 1}" style="--c:${tool === 'pen' || (sized && tool !== 'brush') ? k.l : k.h}" aria-pressed="${i === color}" aria-label="${esc(names[i])}" title="${esc(names[i])} (${i + 1})${i === color ? '. Press again to change the color' : ''}"></button>`).join('')
     + `<i></i><button class="w" id="thick" style="--s:${[3, 6, 11][width]}px" aria-label="Thickness: ${['thin', 'medium', 'thick'][width]}. Press to change" title="Thickness" ${sized ? '' : 'disabled'}></button>`;
-  $('tools').scrollLeft = at; stage.dataset.tool = tool; drawUndo();
+  $('tools').scrollLeft = at; $('tools').scrollTop = atY; stage.dataset.tool = tool; drawUndo();
 }
 const drawUndo = () => { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length };
-function setTool(o) { if (o.tool) tool = o.tool; if (o.color != null) { color = o.color; if (tool === 'read' || tool === 'erase') tool = 'hl' } if (o.width != null) width = o.width; closePop(); clearSel(); local.set('tool', {tool, color, width}); drawTools() }
-$('tools').onclick = e => { const b = e.target.closest('button'); if (!b) return; const d = b.dataset; setTool({tool: d.tool, color: d.color == null ? null : +d.color, width: b.id === 'thick' ? (width + 1) % 3 : null}) };
+function setTool(o) { closeMenu(); stopMove(); if (o.tool) { if (o.tool === 'erase' && tool !== 'erase') lastTool = tool; tool = o.tool } if (o.color != null) { color = o.color; if (tool === 'read' || tool === 'erase') tool = 'hl' } if (o.width != null) width = o.width; closePop(); clearSel(); local.set('tool', {tool, color, width, last: lastTool}); drawTools() }
+let lastTool = 'hl';
+function swapEraser() { setTool({tool: tool === 'erase' ? lastTool : 'erase'}); toast(TOOLS[tool][0], 1200) }
+$('tools').addEventListener('pointerdown', e => {
+  const el = e.target.closest('.t'); if (!el || e.button || held) return; const h = held = {id: e.pointerId, el, x: e.clientX, y: e.clientY, on: false};
+  h.start = () => { h.on = true; el.classList.add('mv'); try { $('tools').setPointerCapture(h.id) } catch {} };
+  if (e.pointerType !== 'mouse') h.t = setTimeout(h.start, 350);
+});
+$('tools').addEventListener('pointermove', e => {
+  const h = held; if (!h || e.pointerId !== h.id) return;
+  if (!h.on) { if (Math.hypot(e.clientX - h.x, e.clientY - h.y) < 8) return; if (h.t) { clearTimeout(h.t); held = null; return } h.start() }
+  const o = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('#tools .t'); if (!o || o === h.el) return;
+  const r = o.getBoundingClientRect(), after = upright() ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2;
+  if (after ? o.nextElementSibling !== h.el : o.previousElementSibling !== h.el) after ? o.after(h.el) : o.before(h.el);
+});
+const letGo = e => {
+  const h = held; if (!h || e.pointerId !== h.id) return; clearTimeout(h.t); held = null; if (!h.on) return;
+  heldEnd = Date.now(); const seen = [...$('tools').querySelectorAll('.t')].map(b => b.dataset.tool); layout.order = [...seen, ...toolList().filter(k => !seen.includes(k))]; saveLayout();
+};
+$('tools').addEventListener('pointerup', letGo); $('tools').addEventListener('pointercancel', letGo);
+$('tools').addEventListener('touchmove', e => { if (held?.on && e.cancelable) e.preventDefault() }, {passive: false});
+$('tools').addEventListener('contextmenu', e => { e.preventDefault(); const b = e.target.closest('.c'); if (b) colorMenu(b, +b.dataset.color) });
+let keyT;
+function setColor(i, hex) {
+  useColor(i, hex); drawTools(); drawKey(); if (cur) for (const p of cur.s.pages()) drawMarks(p); panelSoon();
+  clearTimeout(keyT); keyT = setTimeout(() => saveKey().catch(() => toast('The color was not saved. Try again.')), 500);
+}
+function colorMenu(btn, i) {
+  closePop(); clearSel(); const at = btn.getBoundingClientRect();
+  openMenu({getBoundingClientRect: () => at, inTools: true}, `<p class="keys"><b>Change color ${i + 1}: ${esc(names[i])}</b><br>Marks already made in it change too.</p><div class="sws">${SWATCHES.map(h => `<button data-a="${h}" style="--c:${h}" aria-label="${shades(h).n}" aria-pressed="${h === COLORS[i].h}"></button>`).join('')}</div><label>Any color <input type="color" id="anyC" value="${COLORS[i].p || BASE[i].h}"></label>${COLORS[i].p ? '<button data-a="base">Back to the original</button>' : ''}`, a => { closeMenu(); setColor(i, a === 'base' ? null : a) });
+  $('anyC').oninput = e => setColor(i, e.target.value);
+}
+function customize() {
+  const D = $('cust'), arrow = (k, d, t) => `<button type="button" data-mv="${d}" data-k="${k}" aria-label="Move ${TOOLS[k][0]} ${t}"><svg viewBox="0 0 24 24"><path d="${d < 0 ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'}"/></svg></button>`;
+  const fill = () => { const at = D.scrollTop, L = toolList(); D.innerHTML = `<h2>Customize</h2><h3>Colors</h3><section class="cc">${COLORS.map((c, i) => `<label><input type="color" data-i="${i}" value="${c.p || c.h}">${i + 1}. ${esc(names[i])}</label>`).join('')}</section>
+<h3>Toolbar position</h3><section class="dk">${[['top', 'Top'], ['bottom', 'Bottom'], ['left', 'Left'], ['right', 'Right']].map(([k, t]) => `<button type="button" class="btn" data-dock="${k}" aria-pressed="${layout.dock === k}">${t}</button>`).join('')}</section>
+<h3>Tools</h3><p>Untick a tool to hide it. You can also hold a tool in the toolbar and slide it to a new place.</p><section class="tt">${L.map((k, i) => `<article><label><input type="checkbox" data-k="${k}" ${layout.hide.includes(k) ? '' : 'checked'}>${icon(k, color)}${TOOLS[k][0]}</label>${i ? arrow(k, -1, 'earlier') : ''}${i < L.length - 1 ? arrow(k, 1, 'later') : '<span></span>'}</article>`).join('')}</section>
+<div><button type="button" class="btn" data-reset>Reset all</button><button type="button" class="btn main" data-done>Done</button></div>`; D.scrollTop = at };
+  fill(); if (!D.open) D.showModal();
+  D.oninput = e => { const d = e.target.dataset; if (d.i != null) setColor(+d.i, e.target.value) };
+  D.onchange = e => { const d = e.target.dataset; if (d.i != null) return fill(); layout.hide = layout.hide.filter(k => k !== d.k); if (!e.target.checked) layout.hide.push(d.k); saveLayout() };
+  D.onclick = e => {
+    if (e.target === D) return D.close(); const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+    if ('done' in d) return D.close();
+    if (d.dock) layout.dock = d.dock;
+    if (d.mv) { const o = toolList(), i = o.indexOf(d.k); o.splice(i, 1); o.splice(i + +d.mv, 0, d.k); layout.order = o }
+    if ('reset' in d) { Object.assign(layout, {order: [], hide: [], dock: 'top'}); COLORS.forEach((c, i) => setColor(i, null)) }
+    saveLayout(); fill(); if (d.mv) (D.querySelector(`[data-mv="${d.mv}"][data-k="${d.k}"]`) || D.querySelector(`[data-mv][data-k="${d.k}"]`))?.focus();
+  };
+}
+$('tools').onclick = e => { const b = e.target.closest('button'); if (!b || Date.now() - heldEnd < 400) return; const d = b.dataset;
+  if (d.tool === 'erase' && tool === 'erase') return swapEraser();
+  if (d.color != null && +d.color === color && tool !== 'read' && tool !== 'erase') return $('menu').hidden ? colorMenu(b, color) : closeMenu();
+  setTool({tool: d.tool, color: d.color == null ? null : +d.color, width: b.id === 'thick' ? (width + 1) % 3 : null}) };
 $('undo').onclick = () => step(undo, redo); $('redo').onclick = () => step(redo, undo);
 $('back').onclick = () => go('');
 $('zoomI').onclick = () => userZoom(zoom * 1.2); $('zoomO').onclick = () => userZoom(zoom / 1.2);
@@ -652,9 +764,9 @@ $('pgN').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
 const setPaper = p => { pagesEl.className = p === 'plain' ? '' : p; local.set('paper', p) };
 $('more').onclick = () => {
   if (!$('menu').hidden) return closeMenu(); closePop(); $('more').setAttribute('aria-expanded', true); const p = local.get('paper', 'plain');
-  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label>${matchMedia('(pointer:fine)').matches ? `<hr><p class="keys"><b>Keys:</b> 1–7 colors (also colors selected text) · ${Object.values(TOOLS).map(t => `${t[2]} ${t[0].toLowerCase()}`).join(' · ')}</p>` : ''}${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}`, a => {
+  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label><label><input type="checkbox" id="dtap" ${twoTap ? 'checked' : ''}>Pencil double-tap erases</label><button data-a="cust">Customize toolbar and colors</button>${matchMedia('(pointer:fine)').matches ? `<hr><p class="keys"><b>Keys:</b> 1–7 colors (also colors selected text) · ${Object.values(TOOLS).map(t => `${t[2]} ${t[0].toLowerCase()}`).join(' · ')} · L lock</p>` : ''}${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}`, a => {
     if (a === 'in' || a === 'out') return userZoom(a === 'in' ? zoom * 1.2 : zoom / 1.2);
-    closeMenu(); if (a === 'fit') { userZoom(fitWidth()); centre() } else if (a === 'save') exportPdf(); else if (a === 'tp' || a === 'ta') copyText(a === 'ta'); else setPaper(a);
+    closeMenu(); if (a === 'cust') customize(); else if (a === 'fit') { userZoom(fitWidth()); centre() } else if (a === 'save') exportPdf(); else if (a === 'tp' || a === 'ta') copyText(a === 'ta'); else setPaper(a);
   });
 };
 
@@ -784,7 +896,7 @@ async function applyAnswer(text) {
   apply(ops);
   toast([`${added} key word${added === 1 ? '' : 's'} highlighted.`, long ? `${long} skipped for being too long.` : '', already ? `${already} already marked.` : '', missed ? `${missed} not found in this PDF.` : ''].filter(Boolean).join(' '), 7000);
 }
-function nameKinds() { if (!customKinds().length && names[5] !== KINDS[5]) { names = COLORS.map((c, i) => KINDS[i] || c.n); drawTools(); drawKey(); db.doc('settings/key').set({names: [...names]}).catch(() => {}) } }
+function nameKinds() { if (!customKinds().length && names[5] !== KINDS[5]) { names = COLORS.map((c, i) => KINDS[i] || c.n); drawTools(); drawKey(); saveKey().catch(() => {}) } }
 $('auto').onclick = () => {
   if (!$('menu').hidden) return closeMenu(); closePop(); clearSel();
   openMenu($('auto'), `<button data-a="ask">1. Copy the prompt for ChatGPT</button><button data-a="paste">2. Paste ChatGPT's answer</button><button data-a="check">3. Copy a check for missed facts</button><hr><button data-a="full">Copy prompt with all the text</button><hr><p class="keys">${autoKinds().map(([i, n]) => `<i class="sw" style="background:${COLORS[i].h}"></i>${esc(n)}`).join('<br>')}<br><br>Rename colors in the side panel to change these. Check the results.</p><hr><button data-a="rm">Remove auto-highlights</button>`, async a => {
@@ -808,7 +920,7 @@ $('tabs').onclick = e => { const t = e.target.dataset.tab; if (t) { showTab(t); 
 function fillPanel() { $('find').value = ''; $('findS').textContent = ''; $('flist').innerHTML = ''; $('p-toc').innerHTML = ''; off.clear(); drawKey(); if (!$('panel').hidden) showTab(tab) }
 function drawKey() { $('key').innerHTML = COLORS.map((c, i) => `<div><button class="dot" data-off="${i}" style="--c:${c.h}" aria-pressed="${!off.has(i)}" aria-label="Show ${esc(names[i])} marks"></button><input id="key${i}" value="${esc(names[i])}" maxlength="40" aria-label="What ${c.n.toLowerCase()} means"><output id="cnt${i}"></output></div>`).join('') }
 $('key').onclick = e => { const i = e.target.dataset.off; if (i == null) return; off.has(+i) ? off.delete(+i) : off.add(+i); e.target.setAttribute('aria-pressed', !off.has(+i)); listMarks() };
-$('key').onchange = async e => { const i = +e.target.id.slice(3); names[i] = e.target.value.trim() || COLORS[i].n; e.target.value = names[i]; drawTools(); try { await db.doc('settings/key').set({names: [...names]}) } catch { toast('The color name was not saved. Try again.') } };
+$('key').onchange = async e => { const i = +e.target.id.slice(3); names[i] = e.target.value.trim() || COLORS[i].n; e.target.value = names[i]; drawTools(); try { await saveKey() } catch { toast('The color name was not saved. Try again.') } };
 const ofPage = p => cur.s.marks(p).filter(([, m]) => !off.has(num(m.c)));
 const top = m => bounds(m)?.y ?? 0;
 function listMarks() {
@@ -893,7 +1005,7 @@ async function exportPdf() {
 
 /* ---------- keys, files, start ---------- */
 addEventListener('keydown', e => {
-  if (!cur || /INPUT|TEXTAREA/.test(e.target.tagName) || $('dlg').open || $('paste').open) { if (e.key === 'Escape') closePop(); return }
+  if (!cur || /INPUT|TEXTAREA/.test(e.target.tagName) || document.querySelector('dialog[open]')) { if (e.key === 'Escape') closePop(); return }
   const k = e.key.toLowerCase();
   if (e.metaKey || e.ctrlKey) {
     if (k === 'z') { e.preventDefault(); e.shiftKey ? step(redo, undo) : step(undo, redo) } else if (k === 'y') { e.preventDefault(); step(redo, undo) }
@@ -901,10 +1013,10 @@ addEventListener('keydown', e => {
     else if (k === 'c' && sel) copy(toText(sel.ws)); else if (k === '=' || k === '+') { e.preventDefault(); userZoom(zoom * 1.2) } else if (k === '-') { e.preventDefault(); userZoom(zoom / 1.2) }
     return;
   }
-  if (e.key === 'Escape') { closePop(); clearSel(); closeMenu(); setTool({tool: 'read'}) }
+  if (e.key === 'Escape') { stopMove(); closePop(); clearSel(); closeMenu(); setTool({tool: 'read'}) }
   else if (k >= '1' && k <= '7') { const dot = !$('pop').hidden && $('pop').querySelector(`.dot[data-c="${k - 1}"]`); if (dot) dot.click(); else setTool({color: k - 1}) } // selected text or an open mark takes the color
   else if (k === 'arrowright') jump(Math.min(cur.page + 1, cur.d.pages)); else if (k === 'arrowleft') jump(Math.max(cur.page - 1, 1));
-  else { const t = Object.keys(TOOLS).find(t => TOOLS[t][2].toLowerCase() === k); if (t) setTool({tool: t}) }
+  else { const t = Object.keys(TOOLS).find(t => TOOLS[t][2].toLowerCase() === k); if (t === 'erase') swapEraser(); else if (t) setTool({tool: t}); else if (k === 'l') setLock((lock + 1) % 3) }
 });
 if (LOCAL) {
   $('bakAll').onclick = () => saveBackup(library); $('bakOpen').onclick = () => $('bfile').click();
@@ -925,7 +1037,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && cur
 let rs; addEventListener('resize', () => { closeMenu(); clearTimeout(rs); rs = setTimeout(draw, 150) });
 
 async function start(state) {
-  const T = local.get('tool', {}); if (TOOLS[T.tool]) tool = T.tool; color = clamp(num(T.color), 0, 6); width = clamp(num(T.width ?? 1), 0, 2);
+  const T = local.get('tool', {}); if (TOOLS[T.tool]) tool = T.tool; color = clamp(num(T.color), 0, 6); width = clamp(num(T.width ?? 1), 0, 2); if (TOOLS[T.last] && T.last !== 'erase') lastTool = T.last;
+  $('reader').dataset.dock = layout.dock; setLock(clamp(num(local.get('lock', 0)), 0, 2), false);
   setPaper(local.get('paper', 'plain'));
   const slow = setTimeout(() => { $('wait').textContent = 'This is taking longer than usual. Check your connection; your library will appear as soon as it answers.' }, 10000);
   const use = n => window.claude?.use ? claude.use(n).catch(() => null) : Promise.resolve(null);
@@ -945,7 +1058,7 @@ async function start(state) {
     } else if (!cur) drawLibrary();
     else { const d = library.find(x => x.id === cur.id); if (d) { cur.d = {...cur.d, name: d.name}; $('name').textContent = d.name } else if (!s.metadata.fromCache) { toast('This PDF was deleted on another device.'); go('') } }
   }, () => { clearTimeout(slow); $('wait').hidden = false; $('wait').textContent = 'The connection to your library was lost. Reload the page to continue.' });
-  db.doc('settings/key').onSnapshot(s => { const n = s.exists && s.data().names; if (Array.isArray(n)) { names = COLORS.map((c, i) => String(n[i] || c.n).slice(0, 40)); if (cur) { drawTools(); if (!$('key').contains(document.activeElement)) { drawKey(); if (!$('panel').hidden) listMarks() } } } }, () => {});
+  db.doc('settings/key').onSnapshot(s => { const n = s.exists && s.data().names; if (Array.isArray(n)) { const cs = s.data().colors; COLORS.forEach((c, i) => useColor(i, Array.isArray(cs) ? cs[i] : null)); if (cur) for (const p of cur.s.pages()) drawMarks(p); names = COLORS.map((c, i) => String(n[i] || c.n).slice(0, 40)); if (cur) { drawTools(); if (!$('key').contains(document.activeElement)) { drawKey(); if (!$('panel').hidden) listMarks() } } } }, () => {});
 }
 const hot = window.claude?.hot;
 hot?.snapshot?.(() => cur ? {doc: cur.id, page: cur.page, zoom, dy: cur.sheets[cur.page] ? (stage.scrollTop - cur.sheets[cur.page].offsetTop + 10) / zoom : 0} : {});
