@@ -1,4 +1,9 @@
 'use strict';
+const HL_V = '2026-12-29b';
+if (window.HL_LOCAL && document.documentElement.dataset.v !== HL_V) { // an old saved page with newer code: fetch the matching page once
+  let tried = true; try { tried = sessionStorage.getItem('hl-v') === HL_V; sessionStorage.setItem('hl-v', HL_V) } catch {}
+  if (!tried) { fetch(location.pathname, {cache: 'reload'}).catch(() => {}).finally(() => location.reload()); throw new Error('Updating the page') }
+}
 /* PDF highlighter
    Saved data (artifact database):
      docs/<docId>            {name, asset, thumb, size, pages, sizes:[{w,h,n}], added, opened, page, counts}
@@ -507,7 +512,16 @@ function addText(p, t, ws, r = toRects(ws), c = color) {
 }
 
 /* ---------- pointer input ---------- */
-let drag = null, pinch = null, moving = null, tapOne = null, twoTap = local.get('twoTap', true);
+let drag = null, pinch = null, moving = null, tapOne = null, stylusSeen = false, penDown = null, lastDepth = 0, twoTap = local.get('twoTap', true);
+// true on the second of two quick taps; swapTap then undoes whatever the taps did and swaps the eraser
+let tapDepth = 0;
+function penTap(x, y, d) {
+  if (!twoTap || moving || tool === 'note' || Date.now() - d.t > 350 || Math.hypot(x - d.x, y - d.y) > 12) { tapOne = null; return false }
+  const one = tapOne; tapOne = {t: Date.now(), x: d.x, y: d.y, tool, depth: d.depth};
+  if (!one || one.tool !== tool || Date.now() - one.t > 600 || Math.hypot(d.x - one.x, d.y - one.y) > (tool === 'pen' ? 12 : 40)) return false;
+  tapOne = null; tapDepth = one.depth; return true;
+}
+function swapTap() { drop(); closePop(); clearSel(); let undid = false; while (undo.length > tapDepth) { step(undo, redo); undid = true } if (undid) { redo = []; drawUndo() } swapEraser() }
 function stopMove() { if (moving) { moving = null; $('toast').hidden = true } }
 function startMove(p, id) { const m = cur.s.marks(p).find(x => x[0] === id)?.[1]; if (!m) return; moving = {p, id, m, words: TEXT.has(m.t) && !!m.s}; toast(moving.words ? 'Drag across the words it should cover. Tap to cancel.' : 'Drag to move it. Tap to cancel.', 60000) }
 function shifted(m, dx, dy) {
@@ -534,6 +548,7 @@ stage.addEventListener('pointerdown', e => {
   const sheet = sheetAt(e.clientX, e.clientY); if (!sheet) return;
   const p = +sheet.dataset.p, a = ptIn(sheet, e);
   drag = {id: e.pointerId, p, sheet, a, b: a, sx: e.clientX, sy: e.clientY, t: Date.now(), moved: false, tool: moving ? (moving.words ? moving.m.t : 'move') : marks(e) ? tool : 'tap', touch: e.pointerType === 'touch', ops: [], depth: undo.length};
+  lastDepth = undo.length;
   if (moving) { if (!moving.words && moving.p !== p) { drag = null; return toast(`Drag it on page ${moving.p}, where it is now.`, 4000) } drag.mv = moving; cur.hide = moving.id; drawMarks(moving.p) }
   if (drag.tool === 'tap') return;
   try { stage.setPointerCapture(e.pointerId) } catch {}
@@ -582,12 +597,7 @@ async function finish(e) {
   if (g.f) cancelAnimationFrame(g.f);
   if (g.mv) return endMove(g);
   // two quick taps of the Pencil tip swap the eraser with the last tool, and undo whatever the taps themselves did
-  if (e.pointerType === 'pen' && twoTap && g.tool !== 'note' && Date.now() - g.t < 300 && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) < 8) {
-    const one = tapOne; tapOne = {t: Date.now(), x: g.sx, y: g.sy, tool, depth: g.depth};
-    if (one && one.tool === tool && Date.now() - one.t < 450 && Math.hypot(g.sx - one.x, g.sy - one.y) < (tool === 'pen' ? 9 : 28)) {
-      tapOne = null; drag = null; if (g.ops.length) undo.push(g.ops); drop(); closePop(); clearSel(); let undid = false; while (undo.length > one.depth) { step(undo, redo); undid = true } if (undid) { redo = []; drawUndo() } return swapEraser();
-    }
-  } else if (e.pointerType === 'pen') tapOne = null;
+  if (e.pointerType === 'pen' && !stylusSeen && penTap(e.clientX, e.clientY, {x: g.sx, y: g.sy, t: g.t, depth: g.depth})) { drag = null; if (g.ops.length) { undo.push(g.ops); g.ops = [] } return swapTap() }
   if (g.tool === 'erase') { drag = null; if (g.ops.length) { undo.push(g.ops); redo = []; drawUndo() } return }
   if (g.tool === 'note' && !g.moved) { drag = null; const h = hitMark(g.p, g.a.x, g.a.y); if (h) return openMark(g.p, h[0]); const id = addMark(g.p, {t: 'note', r: [{x: g.a.x - 2, y: g.a.y - 2, X: g.a.x + 18, Y: g.a.y + 18}]}); return openMark(g.p, id, true) }
   if (!g.moved && !(g.pts && !g.touch && g.tool === 'pen')) { drag = null; drop(); if (tap) { const h = hitMark(g.p, g.a.x, g.a.y, g.touch ? 6 : 3); if (h) openMark(g.p, h[0]) } return }
@@ -609,7 +619,8 @@ stage.addEventListener('pointercancel', e => { if (drag?.id === e.pointerId) can
 const mid = t => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2, Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)];
 const stylus = t => t.touchType === 'stylus';
 stage.addEventListener('touchstart', e => {
-  const T = [...e.touches], pen = T.some(stylus);
+  const T = [...e.touches], pen = T.some(stylus), st = [...e.changedTouches].find(stylus);
+  if (st) { stylusSeen = true; penDown = {x: st.clientX, y: st.clientY, t: Date.now(), depth: Math.min(lastDepth, undo.length)} }
   if (T.length === 2 && !pen && e.cancelable) { e.preventDefault(); cancelDrag(); if (lock === 2) return; const [x, y, d] = mid(T); pinch = {x, y, d, z: zoom}; return }
   if (e.cancelable && (pen || (drag && drag.tool !== 'tap' && drag.tool !== 'pan'))) e.preventDefault();
 }, {passive: false});
@@ -621,6 +632,7 @@ stage.addEventListener('touchmove', e => {
   } else if ((lock === 2 || (drag && drag.tool !== 'tap')) && e.cancelable) e.preventDefault();
 }, {passive: false});
 const endPinch = e => { if (pinch && e.touches.length < 2) { pinch = null; if (!lock) keepZoom() } };
+stage.addEventListener('touchend', e => { const t = [...e.changedTouches].find(stylus), d = penDown; if (!t || !d) return; penDown = null; if (cur && penTap(t.clientX, t.clientY, d)) setTimeout(swapTap) });
 stage.addEventListener('touchend', endPinch); stage.addEventListener('touchcancel', endPinch);
 stage.addEventListener('wheel', e => { if (lock && (lock === 2 || e.ctrlKey || e.metaKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) return e.preventDefault(); if (e.ctrlKey || e.metaKey) { e.preventDefault(); userZoom(zoom * Math.exp(-clamp(e.deltaY, -60, 60) * .008), e.clientX, e.clientY) } }, {passive: false});
 let gz = 0;
@@ -688,7 +700,7 @@ document.addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.targ
 /* ---------- toolbar ---------- */
 const layout = {order: [], hide: [], dock: 'top', ...local.get('layout', {})};
 const toolList = () => { const o = layout.order.filter(k => TOOLS[k]); return [...o, ...Object.keys(TOOLS).filter(k => !o.includes(k))] };
-function saveLayout() { local.set('layout', layout); $('reader').dataset.dock = layout.dock; drawTools(); if (cur) draw() }
+function saveLayout() { local.set('layout', layout); const turned = $('reader').dataset.dock !== layout.dock; $('reader').dataset.dock = layout.dock; drawTools(); if (cur) { if (turned) for (const o of cur.drawn.values()) o.z = 0; draw() } }
 const upright = () => layout.dock === 'left' || layout.dock === 'right';
 let held = null, heldEnd = 0; // a tool being dragged to a new place in the toolbar
 function drawTools() {
@@ -698,7 +710,7 @@ function drawTools() {
   $('tools').innerHTML = toolList().filter(k => k === tool || !layout.hide.includes(k)).map(k => [k, TOOLS[k]]).map(([k, t]) => `<button class="t" data-tool="${k}" style="${v}" aria-pressed="${k === tool}" aria-label="${t[0]}" title="${t[0]} (${t[2]})"><svg viewBox="0 0 28 28">${t[1]}</svg><span>${t[0]}</span></button>`).join('')
     + '<i></i>' + COLORS.map((k, i) => `<button class="c" data-color="${i}" data-n="${i + 1}" style="--c:${tool === 'pen' || (sized && tool !== 'brush') ? k.l : k.h}" aria-pressed="${i === color}" aria-label="${esc(names[i])}" title="${esc(names[i])} (${i + 1})${i === color ? '. Press again to change the color' : ''}"></button>`).join('')
     + `<i></i><button class="w" id="thick" style="--s:${[3, 6, 11][width]}px" aria-label="Thickness: ${['thin', 'medium', 'thick'][width]}. Press to change" title="Thickness" ${sized ? '' : 'disabled'}></button>`;
-  $('tools').scrollLeft = at; $('tools').scrollTop = atY; stage.dataset.tool = tool; drawUndo();
+  $('tools').scrollLeft = at; $('tools').scrollTop = atY; $('tools').classList.toggle('fits', $('tools').scrollWidth <= $('tools').clientWidth + 1 && $('tools').scrollHeight <= $('tools').clientHeight + 1); stage.dataset.tool = tool; drawUndo();
 }
 const drawUndo = () => { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length };
 function setTool(o) { closeMenu(); stopMove(); if (o.tool) { if (o.tool === 'erase' && tool !== 'erase') lastTool = tool; tool = o.tool } if (o.color != null) { color = o.color; if (tool === 'read' || tool === 'erase') tool = 'hl' } if (o.width != null) width = o.width; closePop(); clearSel(); local.set('tool', {tool, color, width, last: lastTool}); drawTools() }
@@ -764,7 +776,7 @@ $('pgN').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
 const setPaper = p => { pagesEl.className = p === 'plain' ? '' : p; local.set('paper', p) };
 $('more').onclick = () => {
   if (!$('menu').hidden) return closeMenu(); closePop(); $('more').setAttribute('aria-expanded', true); const p = local.get('paper', 'plain');
-  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label><label><input type="checkbox" id="dtap" ${twoTap ? 'checked' : ''}>Pencil double-tap erases</label><button data-a="cust">Customize toolbar and colors</button>${matchMedia('(pointer:fine)').matches ? `<hr><p class="keys"><b>Keys:</b> 1–7 colors (also colors selected text) · ${Object.values(TOOLS).map(t => `${t[2]} ${t[0].toLowerCase()}`).join(' · ')} · L lock</p>` : ''}${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}`, a => {
+  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label><label><input type="checkbox" id="dtap" ${twoTap ? 'checked' : ''}>Pencil double-tap erases</label><button data-a="cust">Customize toolbar and colors</button>${matchMedia('(pointer:fine)').matches ? `<hr><p class="keys"><b>Keys:</b> 1–7 colors (also colors selected text) · ${Object.values(TOOLS).map(t => `${t[2]} ${t[0].toLowerCase()}`).join(' · ')} · L lock</p>` : ''}${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}<p class="keys">Version ${HL_V}</p>`, a => {
     if (a === 'in' || a === 'out') return userZoom(a === 'in' ? zoom * 1.2 : zoom / 1.2);
     closeMenu(); if (a === 'cust') customize(); else if (a === 'fit') { userZoom(fitWidth()); centre() } else if (a === 'save') exportPdf(); else if (a === 'tp' || a === 'ta') copyText(a === 'ta'); else setPaper(a);
   });
@@ -1034,6 +1046,15 @@ addEventListener('drop', e => { e.preventDefault(); document.body.classList.remo
 addEventListener('popstate', () => route()); addEventListener('hashchange', () => route());
 addEventListener('pagehide', () => { closePop(); sendMeta() });
 document.addEventListener('visibilitychange', () => { if (document.hidden && cur) { sendMeta(); for (const p in cur.s.pend) cur.s.flush(+p) } });
+// tabs and Home Screen apps can stay open for days, so look for a newer version when they come back
+let looked = Date.now();
+async function lookForUpdate() {
+  if (document.hidden || Date.now() - looked < 60000) return; looked = Date.now();
+  const v = await fetch(location.pathname, {cache: 'no-store'}).then(r => r.ok ? r.text() : '').then(t => t.match(/<html[^>]*data-v="([^"]+)"/)?.[1]).catch(() => null);
+  if (v && v !== HL_V) $('upd').hidden = false;
+}
+document.addEventListener('visibilitychange', lookForUpdate); addEventListener('pageshow', lookForUpdate); setInterval(lookForUpdate, 600000);
+$('upd').onclick = () => { $('upd').hidden = true; closePop(); sendMeta(); setTimeout(() => location.reload(), 400) };
 let rs; addEventListener('resize', () => { closeMenu(); clearTimeout(rs); rs = setTimeout(draw, 150) });
 
 async function start(state) {
