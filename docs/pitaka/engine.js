@@ -84,7 +84,9 @@ const SETTINGS = [
   ['weekStart', 'Week starts on', 'Monday', 'Monday or Sunday.'],
   ['categories', 'Categories', 'Food, Groceries, Transport, School, Bills, Health, Shopping, Leisure, Other', 'Separated by commas.'],
   ['people', 'People who owe me', 'Mom, Dad', 'Separated by commas.'],
-  ['mode', 'Data mode', 'Real', 'Sample while fictional records are loaded. The app changes this.']
+  ['mode', 'Data mode', 'Real', 'Sample while fictional records are loaded. The app changes this.'],
+  ['cutoffDate', 'Card statement date', '', 'Latest statement or cutoff date of the BDO card, as YYYY-MM-DD.'],
+  ['dueDate', 'Card due date', '', 'Next payment due date of the BDO card, as YYYY-MM-DD.']
 ];
 
 /* ------------------------------------------------------------------ */
@@ -348,6 +350,10 @@ function readSettings_(warnings) {
   s.people = list(s.people);
   if (!s.people.length) s.people = ['Parents'];
   s.sample = s.mode === 'Sample';
+  ['cutoffDate', 'dueDate'].forEach(function (k) {
+    const v = isDate_(s[k]) ? Utilities.formatDate(s[k], TZ, 'yyyy-MM-dd') : String(s[k] || '').trim();
+    s[k] = /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
+  });
   delete s.mode;
   return s;
 }
@@ -735,6 +741,12 @@ function saveSettings_(p) {
     weekStart: p.weekStart === 'Sunday' ? 'Sunday' : 'Monday',
     categories: "'" + list(p.categories, 'Categories'), people: "'" + list(p.people, 'People who owe me')
   };
+  [['cutoffDate', 'Statement date'], ['dueDate', 'Due date']].forEach(function (d) {
+    if (p[d[0]] === undefined) return;
+    const v = String(p[d[0]]).trim();
+    if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw userError_(d[1] + ' is not a date.');
+    values[d[0]] = v ? "'" + v : '';
+  });
   writeSettings_(values);
 }
 

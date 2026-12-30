@@ -244,6 +244,12 @@ section .day{padding:14px 0 2px}
 nav{grid-template-columns:repeat(5,1fr)}
 nav .wide-only{display:none}
 @media (min-width:900px){nav .wide-only{display:inline} nav .thin-only{display:none}}
+.due{background:#0b4ea2;color:#fff;border-radius:18px;padding:18px 18px 14px;margin-bottom:12px}
+.due>span{display:block;font-size:.9375rem}
+.due>b{display:block;font-size:clamp(2rem,9vw,2.75rem);line-height:1.1;letter-spacing:-.03em;margin:2px 0}
+.due>em{display:block;font-style:normal;font-weight:650}
+.due div{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;border-top:1px solid rgba(255,255,255,.3);margin-top:12px;padding-top:10px;font-size:.9375rem}
+.due.soon{background:#b01c2e}
 .mine-total{display:block;font-size:2.5rem;line-height:1.1;letter-spacing:-.035em}
 
 #setup{text-align:left;padding-top:14px}
@@ -289,9 +295,9 @@ nav .wide-only{display:none}
 <div id="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="config.js?v=17d17d37"></script>
-<script src="engine.js?v=d59ea194"></script>
+<script src="engine.js?v=08d466bd"></script>
 <script src="sheets.js?v=876c40b1"></script>
 <script src="connect.js?v=5f975551"></script>
-<script src="ui.js?v=bde54f6e"></script>
+<script src="ui.js?v=f029b1b3"></script>
 </body>
 </html>

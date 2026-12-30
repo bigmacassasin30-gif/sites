@@ -181,9 +181,17 @@ function txRow(t) {
   return '<button class="row" data-act="edit-tx" data-id="' + esc(t.id) + '">' + mark(catIcon(t.cat)) + '<span class="what"><b>' + esc(t.desc) + '</b><small>' + esc(t.cat) + ', <span class="' + (t.method === D.cardMethod ? 'bdo' : '') + '">' + esc(methodName(t.method)) + '</span></small></span><span class="r"><b class="num">' + peso(t.amount) + '</b>' + extra + '</span></button>';
 }
 
+function longDate(d) { return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }); }
+function dueSign() {
+  var due = D.settings.dueDate, cut = D.settings.cutoffDate;
+  if (!due && !cut) return '<button class="link" data-act="settings">Add your card due date and statement date</button>';
+  var days = due ? Math.round((Date.parse(due) - Date.parse(D.today)) / 86400000) : null;
+  var when = days === null ? '' : days < 0 ? 'This date has passed. Change it in Settings.' : days === 0 ? 'Due today' : days === 1 ? 'Due tomorrow' : 'In ' + days + ' days';
+  return '<div class="due' + (days !== null && days <= 3 ? ' soon' : '') + '"><span>Next due date</span><b>' + (due ? longDate(due) : 'Not set') + '</b><em>' + when + '</em><div><span>Statement (cutoff) date</span><strong>' + (cut ? longDate(cut) : 'Not set') + '</strong></div></div>';
+}
 function vCard() {
   var c = D.summary.card, T = D.types;
-  var h = '<div class="cols"><div><section>' + fund() + '<div class="btns" style="margin-top:20px"><button class="btn main wide" data-act="cf" data-v="TRANSFER">Move money to MariBank</button><button class="btn" data-act="cf" data-v="PAYMENT">Pay the card</button><button class="btn" data-act="cf" data-v="REFUND_CARD">Record a refund</button></div><button class="link" data-act="cf" data-v="WITHDRAW">Take money out of MariBank</button></section>';
+  var h = dueSign() + '<div class="cols"><div><section>' + fund() + '<div class="btns" style="margin-top:20px"><button class="btn main wide" data-act="cf" data-v="TRANSFER">Move money to MariBank</button><button class="btn" data-act="cf" data-v="PAYMENT">Pay the card</button><button class="btn" data-act="cf" data-v="REFUND_CARD">Record a refund</button></div><button class="link" data-act="cf" data-v="WITHDRAW">Take money out of MariBank</button></section>';
   h += '<section class="stats"><h2>How the balance adds up</h2>' + [['Opening balance', c.opening], ['Card charges', c.charges], ['Payments', -c.payments], ['Refunds to the card', -c.refunds]].map(function (x) { return '<div class="line"><span class="mute">' + x[0] + '</span>' + P(x[1]) + '</div>'; }).join('') + '<div class="line bdo"><b>Unpaid on the BDO card</b><b class="num">' + peso(c.outstanding) + '</b></div></section></div>';
   var all = D.card.map(function (x) { return { d: x.date, k: x.created, h: cfRow(x) }; }).concat(D.tx.filter(function (t) { return t.method === D.cardMethod; }).map(function (t) { return { d: t.date, k: t.created, h: txRow(t) }; }));
   all.sort(function (a, b) { return b.d.localeCompare(a.d) || b.k.localeCompare(a.k); });
@@ -415,10 +423,11 @@ function sheetSettings() {
     chips('weekStart', 'Week starts on', ['Monday', 'Sunday'], s.weekStart) +
     '<label class="field"><span>Categories, separated by commas</span><textarea name="categories">' + esc(s.categories.join(', ')) + '</textarea></label>' +
     '<label class="field"><span>People who owe me, separated by commas</span><input name="people" value="' + esc(s.people.join(', ')) + '"></label>' +
+    '<h2 style="padding-top:6px">BDO card dates</h2><label class="field"><span>Next due date</span><input type="date" name="dueDate" value="' + esc(s.dueDate) + '"></label><label class="field"><span>Statement (cutoff) date</span><input type="date" name="cutoffDate" value="' + esc(s.cutoffDate) + '"></label>' +
     '<h2 style="padding-top:6px">Balances when I started</h2>' + money('openCard', 'Already unpaid on the BDO card', s.openCard) + money('openBank', 'Already set aside in MariBank', s.openBank) +
     '<h2 style="padding-top:6px">Spreadsheet</h2><p class="mute small">Last synced at ' + esc(D.syncedAt) + '</p><a class="link" target="_blank" rel="noopener" href="' + esc(D.sheetUrl) + '">Open in Google Sheets</a><br><button type="button" class="link" id="s-check">Check my totals against the spreadsheet</button><div id="checked"></div><button type="button" class="link" data-act="signout">Sign out</button><br><button type="button" class="link" data-act="reset">Connect a different spreadsheet</button>',
     saveBtn('Save settings'), guard(function () {
-      send('saveSettings', { budget: amt('budget', 'the budget', true), openCard: amt('openCard', 'the card balance', true), openBank: amt('openBank', 'the MariBank amount', true), weekStart: val('weekStart'), categories: val('categories'), people: val('people') }, 'Settings saved');
+      send('saveSettings', { budget: amt('budget', 'the budget', true), openCard: amt('openCard', 'the card balance', true), openBank: amt('openBank', 'the MariBank amount', true), weekStart: val('weekStart'), categories: val('categories'), people: val('people'), dueDate: val('dueDate'), cutoffDate: val('cutoffDate') }, 'Settings saved');
     }));
   $('#s-check', dlg).addEventListener('click', function () {
     var box = $('#checked', dlg); box.innerHTML = '<p class="small mute">Checking…</p>';
