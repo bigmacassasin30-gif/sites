@@ -15,18 +15,18 @@
 <title>Pitaka</title>
 <style>
 :root{
-  --bg:#fff; --soft:#f1f5f3; --ink:#15211d; --mute:#56655f; --line:#dbe3df; --act:#0f5c4a; --act-ink:#fff; --act-soft:#e0eee9;
+  --ground:#e9f0ed; --bg:#fff; --soft:#f0f5f3; --ink:#10231d; --mute:#4d6159; --line:#dce5e1; --rail:#0b3b30; --rail-ink:#b9d6cc; --act:#0f5c4a; --act-ink:#fff; --act-soft:#e0eee9;
   --bdo:#0b4ea2; --bdo-soft:#e4edf8; --mari:#b4530a; --mari-fill:#f28c28; --mari-soft:#fdeedd; --gap:#c21f32; --gap-soft:#fbe6e8;
   --bar:#7fa598; --shade:rgba(10,25,20,.45);
 }
 @media (prefers-color-scheme:dark){:root{
-  --bg:#1a1f1e; --soft:#262d2b; --ink:#eef3f1; --mute:#a5b3ae; --line:#39423f; --act:#7fd1b9; --act-ink:#10241e; --act-soft:#24423a;
+  --ground:#0f1614; --bg:#1a2320; --soft:#25302c; --ink:#eaf2ef; --mute:#a3b8b0; --line:#31403a; --rail:#0a1f19; --rail-ink:#a9c9be; --act:#7fd1b9; --act-ink:#10241e; --act-soft:#24423a;
   --bdo:#8db9f2; --bdo-soft:#1f3350; --mari:#f6a854; --mari-fill:#f28c28; --mari-soft:#432d16; --gap:#ff8b96; --gap-soft:#4a2228;
   --bar:#5f8a7c; --shade:rgba(0,0,0,.6);
 }}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--ground);color:var(--ink);font:17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;border:0;background:none;padding:0;touch-action:manipulation}
 :focus-visible{outline:3px solid var(--act);outline-offset:2px}
@@ -156,6 +156,92 @@ form.shell{display:flex;flex-direction:column;min-height:0;flex:1}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
+/* ---- refinement: surfaces, type, rows, states ---- */
+::selection{background:var(--act);color:var(--act-ink)}
+input,textarea{caret-color:var(--act)}
+h1{font-size:1.75rem;letter-spacing:-.025em;text-wrap:balance}
+h2{font-size:1.0625rem;font-weight:700;margin:0 0 14px}
+main{padding:14px 14px 176px}
+.top{margin:0 4px 14px}
+.icon{background:var(--bg);margin-left:4px;color:var(--ink)}
+.month .icon{background:var(--soft)}
+section,section:first-of-type{background:var(--bg);border:0;border-radius:18px;padding:18px 16px;margin:0 0 12px}
+.cols section:first-of-type{padding-top:18px}
+button{transition:background-color .15s ease-out,transform .15s ease-out,opacity .15s ease-out}
+.btn:active:not(:disabled),.add:active{transform:scale(.98)}
+.btn:hover:not(:disabled),.add:hover{filter:brightness(1.07)}
+.dock{background:var(--bg)}
+nav{background:var(--bg)}
+nav button svg{box-sizing:content-box;padding:3px 14px;border-radius:14px;transition:background-color .15s ease-out}
+nav button[aria-current=page] svg{background:var(--act-soft)}
+nav button{font-size:.75rem;gap:2px}
+
+/* card fund: the figure to act on leads */
+.fund .head{display:block;margin-bottom:16px}
+.fund .head span{display:block;font-size:.9375rem;color:var(--mute)}
+.fund .head b{display:block;font-size:2.5rem;line-height:1.1;letter-spacing:-.035em;margin-top:2px}
+.fund .head.gap b{color:var(--gap)} .fund .head.ok b{color:var(--act)}
+.fund .line b{font-size:1.0625rem}
+.track{height:14px;margin:6px 0 12px;border-radius:7px}
+.track i{border-radius:7px}
+.fund+.btn,.fund+.btns{margin-top:6px}
+.btn.mari{color:#8f3f06}
+@media (prefers-color-scheme:dark){.btn.mari{color:var(--mari)}}
+
+.periods{border:0;background:var(--soft);border-radius:14px;padding:4px;gap:4px;grid-template-columns:1fr 1fr 1.2fr}
+.periods button{border:0;border-radius:11px;padding:9px 10px 10px;margin:0}
+.periods [aria-selected=true]{background:var(--bg);box-shadow:0 1px 4px rgba(10,40,30,.14)}
+.periods span{font-size:.8125rem}
+.periods b{font-size:clamp(.9375rem,4.3vw,1.1875rem)}
+
+/* rows with a category mark */
+.ic{width:40px;height:40px;border-radius:12px;background:var(--soft);color:var(--act);display:grid;place-items:center;flex:none}
+.ic svg.i{width:21px;height:21px}
+.ic.bdo{background:var(--bdo-soft);color:var(--bdo)} .ic.mari{background:var(--mari-soft);color:var(--mari)}
+.row{gap:12px;padding:11px 0;min-height:64px}
+.row>span:first-child{flex:0 0 auto}
+.row>span.what{flex:1 1 0;min-width:0}
+.row b{font-size:1rem} .row small{font-size:.8125rem;margin-top:1px}
+.row:last-child{border-bottom:0}
+button.row:hover{background:none;box-shadow:none}
+button.row:hover b{color:var(--act)}
+.day{padding:14px 4px 6px;font-size:.8125rem}
+section .day{padding:14px 0 2px}
+.list{background:var(--bg);border-radius:18px;padding:2px 14px}
+
+.stats .stat{display:flex;gap:12px;align-items:center;padding:8px 0}
+.stats .stat>div{flex:1;min-width:0}
+.stats .stat .meter{margin:6px 0 0;height:6px}
+.stats .stat small{color:var(--mute);font-size:.8125rem;margin-left:6px}
+.meter.over i{background:var(--gap)}
+.owed-total{font-size:2rem;letter-spacing:-.03em;line-height:1.15}
+.owed-item{border-bottom:1px solid var(--line);padding:12px 0}
+.owed-item:last-child{border-bottom:0}
+.filters input,.filters select{background-color:var(--bg);border-color:transparent}
+.filters input:focus,.filters select:focus{border-color:var(--act)}
+.filters select{font-size:.9375rem;min-height:46px}
+.chips span{background:var(--bg)}
+.sum{padding:8px 4px 0}
+.skel{background:var(--bg);border-radius:18px;height:150px;margin-bottom:12px;animation:pulse 1.2s ease-in-out infinite alternate}
+.skel.short{height:44px;width:55%} 
+@keyframes pulse{to{opacity:.55}}
+
+@media (min-width:900px){
+  main{padding:32px 40px 60px;margin-left:232px}
+  nav{background:var(--rail);border:0;color:var(--rail-ink)}
+  nav .brand{color:#fff}
+  nav button{color:var(--rail-ink);font-size:1rem;gap:10px}
+  nav button svg{padding:0;background:none}
+  nav button[aria-current=page]{background:rgba(255,255,255,.14);color:#fff}
+  nav button[aria-current=page] svg{background:none}
+  nav button:hover{background:rgba(255,255,255,.08)}
+  .add{background:#8fe0c6;color:#08291f}
+  .dock{background:none}
+  .dock+nav{border:0}
+  .cols{gap:0 14px}
+}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
 #setup{text-align:left;padding-top:14px}
 </style>
 </head>
@@ -171,8 +257,20 @@ form.shell{display:flex;flex-direction:column;min-height:0;flex:1}
   <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="i-prev" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></symbol>
   <symbol id="i-next" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
+  <symbol id="i-food" viewBox="0 0 24 24"><path d="M6 3v7a2 2 0 0 0 4 0V3M8 12v9M17 3c-2 1-3 4-3 8h3m0-8v18"/></symbol>
+  <symbol id="i-basket" viewBox="0 0 24 24"><path d="M3 10h18l-2 10H5zM8 10l3-6m5 6-3-6M9 14v3m6-3v3"/></symbol>
+  <symbol id="i-bus" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="13" rx="3"/><path d="M5 11h14M8 20v-3m8 3v-3"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6c-2-2-5-2-8-1v13c3-1 6-1 8 1 2-2 5-2 8-1V5c-3-1-6-1-8 1zm0 0v13"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></symbol>
+  <symbol id="i-health" viewBox="0 0 24 24"><path d="M9 4h6v5h5v6h-5v5H9v-5H4V9h5z"/></symbol>
+  <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l-1 13H6zM9 10V7a3 3 0 0 1 6 0v3"/></symbol>
+  <symbol id="i-leisure" viewBox="0 0 24 24"><path d="M4 7h16v3a2 2 0 0 0 0 4v3H4v-3a2 2 0 0 0 0-4zM14 7v10"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M4 4h8l8 8-8 8-8-8zM8.5 8.5h.01"/></symbol>
+  <symbol id="i-into" viewBox="0 0 24 24"><path d="M12 3v11m-4-4 4 4 4-4M4 17v3h16v-3"/></symbol>
+  <symbol id="i-outof" viewBox="0 0 24 24"><path d="M12 14V3M8 7l4-4 4 4M4 17v3h16v-3"/></symbol>
+  <symbol id="i-paid" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
 </svg>
-<main id="main"><p class="empty">Opening Pitaka…</p></main>
+<main id="main" aria-busy="true"><p class="sr" role="status">Opening Pitaka…</p><div class="skel short"></div><div class="skel"></div><div class="skel"></div></main>
 <div class="dock" hidden><button class="add" data-act="add"><svg class="i"><use href="#i-plus"/></svg>Add expense</button></div>
 <nav aria-label="Main">
   <div class="brand">Pitaka</div>

@@ -44,6 +44,7 @@ function refresh(quiet) {
 /* ---------- screens ---------- */
 function render() {
   if (!D) return;
+  $('#main').removeAttribute('aria-busy');
   $$('nav button').forEach(function (b) { if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   $('.dock').hidden = innerWidth < 900 && (ui.tab === 'card' || ui.tab === 'owed');
   var title = { home: 'Dashboard', list: 'Expenses', card: 'Credit Card', owed: 'Reimbursements' }[ui.tab];
@@ -61,7 +62,8 @@ function vHome() {
   }
   var months = Object.keys(s.months).sort(), m = ui.month && s.months[ui.month] ? ui.month : D.today.slice(0, 7);
   var now = m === D.today.slice(0, 7), p = ui.period === 'month' ? s.months[m] : s[ui.period], i = months.indexOf(m);
-  h += '<div class="cols"><div><section><h2>My spending</h2><div class="periods" role="tablist">';
+  h += '<div class="cols"><div><section><h2>BDO card fund</h2>' + fund() + (s.card.needed ? '<button class="btn mari" data-act="cf" data-v="TRANSFER">Move money to MariBank</button>' : '') + '</section>';
+  h += '<section><h2>My spending</h2><div class="periods" role="tablist">';
   [['day', 'Today'], ['week', 'This week'], ['month', 'This month']].forEach(function (x) {
     h += '<button role="tab" aria-selected="' + (ui.period === x[0]) + '" data-act="period" data-v="' + x[0] + '"><span>' + x[1] + '</span><b class="num">' + peso(s[x[0]].spent) + '</b></button>';
   });
@@ -70,7 +72,7 @@ function vHome() {
     var left = s.budgetLeft, used = Math.max(0, Math.min(100, s.month.spent / D.settings.budget * 100));
     h += '<div class="line"><span>Monthly budget</span><b class="num ' + (left < 0 ? 'gap' : '') + '">' + peso(Math.abs(left)) + (left < 0 ? ' over' : ' left') + '</b></div><div class="meter ' + (left < 0 ? 'over' : '') + '"><i style="width:' + used + '%"></i></div><p class="small mute">' + peso(s.month.spent) + ' of ' + peso(D.settings.budget) + '</p>';
   } else h += '<button class="link" data-act="settings">Set a monthly budget</button>';
-  h += '</section><section><h2>BDO card fund</h2>' + fund() + '</section>';
+  h += '</section>';
   h += '<section><h2>Parents owe me</h2>' + owedBox() + '<button class="link" data-act="goto" data-v="owed">See reimbursements</button></section></div>';
   h += '<div><section>';
   if (ui.period === 'month') {
@@ -85,19 +87,29 @@ function vHome() {
 function bars(list, methods) {
   if (!list.length) return '<p class="mute">No spending in this period.</p>';
   var max = Math.max.apply(null, list.map(function (x) { return x.amount; }).concat([1]));
+  var total = list.reduce(function (a, x) { return a + Math.max(0, x.amount); }, 0);
   return '<div class="stats">' + list.map(function (x) {
-    return '<div class="line"><span>' + esc(methods ? methodName(x.name) : x.name) + '</span>' + P(x.amount) + '</div><div class="meter"><i class="' + (methods && x.name === D.cardMethod ? 'card' : '') + '" style="width:' + Math.max(0, x.amount / max * 100) + '%"></i></div>';
+    var card = methods && x.name === D.cardMethod;
+    var pct = total && x.amount > 0 ? Math.round(x.amount / total * 100) + '%' : '';
+    return '<div class="stat">' + mark(methods ? 'card' : catIcon(x.name), card ? 'bdo' : '') + '<div><div class="line"><span>' + esc(methods ? methodName(x.name) : x.name) + '<small>' + pct + '</small></span>' + P(x.amount) + '</div><div class="meter"><i class="' + (card ? 'card' : '') + '" style="width:' + Math.max(0, x.amount / max * 100) + '%"></i></div></div></div>';
   }).join('') + '</div>';
 }
+function catIcon(c) {
+  var n = String(c || '').toLowerCase();
+  var map = [[/grocer|market/, 'basket'], [/food|dining|meal|coffee/, 'food'], [/transport|commute|fare/, 'bus'], [/school|book|tuition/, 'book'], [/bill|utilit/, 'bolt'], [/health|medic/, 'health'], [/shop/, 'bag'], [/leisure|fun|entertain/, 'leisure']];
+  var hit = map.filter(function (x) { return x[0].test(n); })[0];
+  return hit ? hit[1] : 'tag';
+}
+function mark(name, cls) { return '<span class="ic ' + (cls || '') + '" aria-hidden="true">' + icon(name) + '</span>'; }
 function fund() {
   var c = D.summary.card, out = Math.max(0, c.outstanding), res = Math.max(0, c.reserved), max = Math.max(out, res, 1);
   var w = function (v) { return 'width:' + v / max * 100 + '%'; };
-  return '<div class="fund"><div class="line bdo"><span>' + (c.outstanding < 0 ? 'Credit on the BDO card' : 'Unpaid on the BDO card') + '</span><b class="num">' + peso(Math.abs(c.outstanding)) + '</b></div><div class="track" aria-hidden="true">' + (out ? '<i class="b" style="' + w(out) + '"></i>' : '') + '</div>' +
-    '<div class="line mari"><span>Reserved in MariBank</span><b class="num">' + peso(c.reserved) + '</b></div><div class="track" aria-hidden="true">' + (res ? '<i class="o" style="' + w(res) + '"></i>' : '') + (c.needed ? '<i class="r" style="' + w(c.needed) + '"></i>' : '') + '</div>' +
-    '<div class="line need ' + (c.needed ? 'gap' : 'mute') + '"><span>Still to set aside</span><b class="num">' + peso(c.needed) + '</b></div></div>';
+  var head = '<div class="head ' + (c.needed ? 'gap' : 'ok') + '"><span>' + (c.needed ? 'Still to set aside' : 'Still to set aside: nothing, you are covered') + '</span><b class="num">' + peso(c.needed) + '</b></div>';
+  return '<div class="fund">' + head + '<div class="line bdo"><span>' + (c.outstanding < 0 ? 'Credit on the BDO card' : 'Unpaid on the BDO card') + '</span><b class="num">' + peso(Math.abs(c.outstanding)) + '</b></div><div class="track" aria-hidden="true">' + (out ? '<i class="b" style="' + w(out) + '"></i>' : '') + '</div>' +
+    '<div class="line mari"><span>Reserved in MariBank</span><b class="num">' + peso(c.reserved) + '</b></div><div class="track" aria-hidden="true">' + (res ? '<i class="o" style="' + w(res) + '"></i>' : '') + (c.needed ? '<i class="r" style="' + w(c.needed) + '"></i>' : '') + '</div></div>';
 }
 function owedBox() {
-  var o = D.summary.owed, names = Object.keys(o.byPerson), h = '<div class="line"><span>Outstanding</span><b class="num" style="font-size:28px">' + peso(o.total) + '</b></div>';
+  var o = D.summary.owed, names = Object.keys(o.byPerson), h = '<div class="line"><span>Outstanding</span><b class="num owed-total">' + peso(o.total) + '</b></div>';
   if (names.length) h += names.map(function (n) { return '<div class="line mute" style="padding-top:6px"><span>' + esc(n) + '</span>' + P(o.byPerson[n]) + '</div>'; }).join('');
   if (o.back) h += '<p class="small gap" style="padding-top:8px">You need to give back ' + peso(o.back) + ' after a refund.</p>';
   return h;
@@ -125,15 +137,17 @@ function fillList() {
   else {
     var paid = 0, mine = 0, day = '';
     list.forEach(function (t) { paid += t.amount; mine += t.amount - t.share; });
-    h = '<p class="small mute" style="padding-top:8px">' + list.length + (list.length === 1 ? ' expense, ' : ' expenses, ') + peso(paid) + ' paid' + (mine !== paid ? ', ' + peso(mine) + ' is mine' : '') + '</p>';
+    h = '<p class="small mute sum">' + list.length + (list.length === 1 ? ' expense, ' : ' expenses, ') + peso(paid) + ' paid' + (mine !== paid ? ', ' + peso(mine) + ' is mine' : '') + '</p>';
     list.forEach(function (t) {
       if (t.date !== day) {
+        if (day) h += '</div>';
         day = t.date;
         var sum = list.reduce(function (a, x) { return a + (x.date === day ? x.amount - x.share : 0); }, 0);
-        h += '<div class="day"><span>' + (day === D.today ? 'Today' : fmtDate(day, { weekday: 'short' })) + '</span>' + P(sum) + '</div>';
+        h += '<div class="day"><span>' + (day === D.today ? 'Today' : fmtDate(day, { weekday: 'short' })) + '</span>' + P(sum) + '</div><div class="list">';
       }
       h += txRow(t);
     });
+    h += '</div>';
   }
   $('#results').innerHTML = h;
 }
@@ -141,7 +155,7 @@ function txRow(t) {
   var extra = '';
   if (t.share) extra += '<small>' + (t.share === t.amount ? 'All for ' + esc(t.owedBy) : peso(t.share) + ' for ' + esc(t.owedBy)) + '</small>';
   if (t.refunded) extra += '<small>' + peso(t.refunded) + ' refunded</small>';
-  return '<button class="row" data-act="edit-tx" data-id="' + esc(t.id) + '"><span><b>' + esc(t.desc) + '</b><small>' + esc(t.cat) + ', <span class="' + (t.method === D.cardMethod ? 'bdo' : '') + '">' + esc(methodName(t.method)) + '</span></small></span><span class="r"><b class="num">' + peso(t.amount) + '</b>' + extra + '</span></button>';
+  return '<button class="row" data-act="edit-tx" data-id="' + esc(t.id) + '">' + mark(catIcon(t.cat)) + '<span class="what"><b>' + esc(t.desc) + '</b><small>' + esc(t.cat) + ', <span class="' + (t.method === D.cardMethod ? 'bdo' : '') + '">' + esc(methodName(t.method)) + '</span></small></span><span class="r"><b class="num">' + peso(t.amount) + '</b>' + extra + '</span></button>';
 }
 
 function vCard() {
@@ -160,7 +174,7 @@ function vCard() {
     var cls = x.type === T.TRANSFER || x.type === T.WITHDRAW ? 'mari' : x.type === T.REFUND_OTHER ? '' : 'bdo';
     var name = {}; name[T.TRANSFER] = 'Moved to MariBank'; name[T.WITHDRAW] = 'Taken out of MariBank'; name[T.PAYMENT] = 'Card payment'; name[T.REFUND_CARD] = 'Refund to card'; name[T.REFUND_OTHER] = 'Refund in cash or other';
     var sign = x.type === T.TRANSFER ? '+' : '−';
-    return '<button class="row" data-act="edit-cf" data-id="' + esc(x.id) + '"><span><b>' + name[x.type] + '</b><small>' + esc(sub) + '</small></span><span class="r"><b class="num ' + cls + '">' + sign + peso(x.amount) + '</b></span></button>';
+    return '<button class="row" data-act="edit-cf" data-id="' + esc(x.id) + '">' + mark(x.type === T.TRANSFER ? 'into' : x.type === T.WITHDRAW ? 'outof' : x.type === T.PAYMENT ? 'paid' : 'back', cls) + '<span class="what"><b>' + name[x.type] + '</b><small>' + esc(sub) + '</small></span><span class="r"><b class="num ' + cls + '">' + sign + peso(x.amount) + '</b></span></button>';
   }
 }
 
@@ -172,7 +186,7 @@ function vOwed() {
   if (!list.length) h += '<p class="empty"><b>' + (ui.owedView === 'open' ? 'Nothing outstanding' : 'Nothing here yet') + '</b></p>';
   list.forEach(function (t) {
     var pays = D.reimb.filter(function (r) { return r.linkId === t.id; });
-    h += '<div style="border-bottom:1px solid var(--line);padding:14px 0"><button class="row" style="border:0;padding:0;min-height:0" data-act="edit-tx" data-id="' + esc(t.id) + '"><span><b>' + esc(t.desc) + '</b><small>' + fmtDate(t.date) + ', ' + esc(t.owedBy) + '</small></span><span class="r"><b class="num">' + peso(Math.abs(t.owed)) + '</b><small>' + (t.owed < 0 ? 'to give back' : 'of ' + peso(t.share)) + '</small></span></button>';
+    h += '<div class="owed-item"><button class="row" style="border:0;padding:0;min-height:0" data-act="edit-tx" data-id="' + esc(t.id) + '">' + mark(catIcon(t.cat)) + '<span class="what"><b>' + esc(t.desc) + '</b><small>' + fmtDate(t.date) + ', ' + esc(t.owedBy) + '</small></span><span class="r"><b class="num">' + peso(Math.abs(t.owed)) + '</b><small>' + (t.owed < 0 ? 'to give back' : 'of ' + peso(t.share)) + '</small></span></button>';
     if (t.refundedShare) h += '<div class="line small mute" style="padding:8px 0 0"><span>Refunded</span>' + P(-t.refundedShare) + '</div>';
     pays.forEach(function (r) { h += '<button class="line small mute" style="width:100%;min-height:40px;align-items:center" data-act="edit-rb" data-id="' + esc(r.id) + '"><span>' + (r.amount < 0 ? 'Gave back ' : 'Received ') + fmtDate(r.date) + '</span>' + P(Math.abs(r.amount)) + '</button>'; });
     h += '<div class="line" style="align-items:center;margin-top:6px;min-height:44px"><span class="tag ' + t.status.split(' ')[0] + '">' + t.status + '</span>' + (t.owed ? '<button class="link" data-act="pay" data-id="' + esc(t.id) + '">' + (t.owed > 0 ? 'Record payment' : 'Record giving it back') + '</button>' : '') + '</div></div>';
