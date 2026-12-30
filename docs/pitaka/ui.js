@@ -434,9 +434,9 @@ function welcome(problem) {
   var note = problem ? '<div class="note warn">' + esc(problem) + '</div>' : '';
   if (!Connect.ready()) {
     $('#main').innerHTML = '<div class="empty"><b>Connect Pitaka to your spreadsheet</b>You do this once on each device.' + note +
-      '<form id="setup"><label class="field"><span>Google client ID</span><input name="client" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>' +
+      '<form id="setup">' + ((window.PITAKA_CONFIG || {}).clientId ? '' : '<label class="field"><span>Google client ID</span><input name="client" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>') +
       '<label class="field"><span>Link to your Pitaka spreadsheet</span><input name="sheet" autocomplete="off" autocapitalize="off" spellcheck="false" required></label><button class="btn main" type="submit">Continue</button></form></div>';
-    $('#setup').addEventListener('submit', function (e) { e.preventDefault(); welcome(Connect.save(this.client.value, this.sheet.value)); });
+    $('#setup').addEventListener('submit', function (e) { e.preventDefault(); welcome(Connect.save(this.client ? this.client.value : (window.PITAKA_CONFIG || {}).clientId, this.sheet.value)); });
     return;
   }
   $('#main').innerHTML = '<div class="empty"><b>Your records are private</b>Sign in with the Google account that owns your spreadsheet.' + note + '<br><br><button class="btn main" data-act="signin">Sign in with Google</button></div>';
