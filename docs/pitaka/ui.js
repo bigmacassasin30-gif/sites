@@ -481,6 +481,7 @@ function welcome(problem) {
 }
 function start() {
   var problem = Connect.finishSignIn();
+  if (Connect.ready() && !Connect.signedIn() && !problem && Connect.renew()) return;
   if (!Connect.ready() || !Connect.signedIn()) return welcome(problem);
   var pending = Connect.takePending();
   if (!pending) return refresh(true);
