@@ -1,5 +1,5 @@
 'use strict';
-const HL_V = '2026-12-29b';
+const HL_V = '2026-12-30';
 if (window.HL_LOCAL && document.documentElement.dataset.v !== HL_V) { // an old saved page with newer code: fetch the matching page once
   let tried = true; try { tried = sessionStorage.getItem('hl-v') === HL_V; sessionStorage.setItem('hl-v', HL_V) } catch {}
   if (!tried) { fetch(location.pathname, {cache: 'reload'}).catch(() => {}).finally(() => location.reload()); throw new Error('Updating the page') }
@@ -401,14 +401,14 @@ function getWords(n) {
       const t = lib.Util.transform(v.transform, it.transform), h = Math.hypot(t[2], t[3]) || 1, L = Math.hypot(t[0], t[1]) || 1, cos = t[0] / L, sin = t[1] / L;
       const st = tc.styles[it.fontName] || {}, up = clamp(st.ascent || .82, .7, 1) * h, dn = clamp(-(st.descent || -.2), .15, .3) * h;
       meas.font = '40px ' + (st.fontFamily || 'sans-serif');
-      const full = meas.measureText(it.str).width || 1;
+      const full = meas.measureText(it.str).width || 1, src = {s: it.str, W: it.width, f: it.fontName, L, x: t[4], y: t[5], cos, sin, up, dn};
       for (const w of it.str.matchAll(/\S+/g)) {
         const a = meas.measureText(it.str.slice(0, w.index)).width / full * it.width, b = meas.measureText(it.str.slice(0, w.index + w[0].length)).width / full * it.width;
         const X = [], Y = [];
         for (const [d, u] of [[a, up], [b, up], [a, -dn], [b, -dn]]) { X.push(t[4] + d * cos + u * sin); Y.push(t[5] + d * sin - u * cos) }
         const o = {x: Math.min(...X), y: Math.min(...Y), X: Math.max(...X), Y: Math.max(...Y), s: w[0], h};
         const joined = prev && w.index === 0 && !prev.sp && sameLine(prev, o) && Math.abs(o.x - prev.X) < .12 * h;
-        o.g = joined ? prev.g : ++grp; o.sp = w.index + w[0].length < it.str.length; out.push(o); prev = o;
+        o.g = joined ? prev.g : ++grp; o.sp = w.index + w[0].length < it.str.length; o.f = meas.font; o.lv = cos > .999; o.src = src; o.i = w.index; out.push(o); prev = o;
       }
       if (/\s$/.test(it.str) && prev) prev.sp = true;
     }
@@ -429,6 +429,36 @@ function nativeSel(p, ws) {
   const r = document.createRange(); r.setStart(node, Math.min(...ws.map(w => w.o))); r.setEnd(node, Math.max(...ws.map(w => w.o + w.s.length))); s.addRange(r);
 }
 const setTitle = () => { document.title = `${cur.d.name} (page ${cur.page} of ${cur.d.pages})` };
+/* Word edges above are estimated from a similar font. With a mouse, the page being marked gets its real letter widths from the
+   PDF itself, once, so a mark on a single word sits exactly on it. */
+function exactWords(n) {
+  const me = cur; me.exact ||= {};
+  return me.exact[n] ||= (async () => {
+    const ws = await getWords(n); if (!ws.length) return ws;
+    const ops = await (await me.pdf.getPage(n)).getOperatorList(), O = lib.OPS, F = {}; let f = null;
+    ops.fnArray.forEach((k, i) => {
+      const a = ops.argsArray[i];
+      if (k === O.setFont) f = F[a[0]] ||= {w: {}, tc: false}; else if (!f) return;
+      else if (k === O.setCharSpacing && a[0]) f.tc = true;
+      else if (k === O.showText) for (const g of a[0]) if (g?.unicode && g.width > 0) f.w[g.unicode.normalize('NFKC')] = g.width;
+    });
+    for (const q of new Set(ws.map(w => w.src))) {
+      const T = F[q.f]?.w; if (!T) continue; const v = Object.values(T), avg = v.reduce((a, b) => a + b, 0) / v.length, P = [0]; let miss = 0, gaps = 0;
+      for (let i = 0; i < q.s.length;) {
+        const two = q.s.slice(i, i + 2), n = two.length === 2 && T[two] ? 2 : 1, c = q.s.slice(i, i + n); let g = T[c]; if (/\s/.test(c)) { gaps++; g ??= 250 } else if (!g) { miss++; g = avg }
+        for (let j = 1; j <= n; j++) P.push(P[i] + g * q.L / 1000 * j / n); i += n;
+      }
+      const all = P.at(-1), rest = q.W - all; if (miss > q.s.length * .1 || !all) continue;
+      if (Math.abs(rest) < .015 * q.W) for (let i = 0; i < P.length; i++) P[i] *= q.W / all;
+      else if (gaps && !F[q.f].tc && rest / gaps > -.3 * q.L && rest / gaps < 1.5 * q.L) { let k = 0; for (let i = 1; i < P.length; i++) { if (/\s/.test(q.s[i - 1])) k++; P[i] += k * rest / gaps } } // justified lines stretch only their spaces
+      else if (Math.abs(rest) < .4 * q.W) for (let i = 1; i < P.length; i++) P[i] += rest * i / q.s.length; // letter-spaced text
+      else continue;
+      q.P = P;
+    }
+    for (const w of ws) { const q = w.src; if (!q.P) continue; const X = [], Y = []; for (const d of [q.P[w.i], q.P[w.i + w.s.length]]) for (const u of [q.up, -q.dn]) { X.push(q.x + d * q.cos + u * q.sin); Y.push(q.y + d * q.sin - u * q.cos) } w.x = Math.min(...X); w.X = Math.max(...X); w.y = Math.min(...Y); w.Y = Math.max(...Y) }
+    return ws;
+  })().catch(() => me.words[n] || []);
+}
 const sameLine = (a, b) => Math.min(a.Y, b.Y) - Math.max(a.y, b.y) > .5 * Math.min(a.Y - a.y, b.Y - b.y);
 function nearest(ws, x, y) {
   let k = -1, bd = 1e9;
@@ -552,7 +582,7 @@ stage.addEventListener('pointerdown', e => {
   if (moving) { if (!moving.words && moving.p !== p) { drag = null; return toast(`Drag it on page ${moving.p}, where it is now.`, 4000) } drag.mv = moving; cur.hide = moving.id; drawMarks(moving.p) }
   if (drag.tool === 'tap') return;
   try { stage.setPointerCapture(e.pointerId) } catch {}
-  getWords(p);
+  if (e.pointerType === 'mouse' && TEXT.has(drag.tool)) exactWords(p); else getWords(p);
   if (drag.tool === 'brush' || drag.tool === 'pen') drag.pts = [Math.round(a.x * 10), Math.round(a.y * 10)];
   if (drag.tool === 'erase') rub(a);
   if (drag.tool === 'read') { const ws = cur.words[p]; if (!ws || nearest(ws, a.x, a.y)[1] > 14) drag.tool = 'pan' }
@@ -594,6 +624,7 @@ function drop() { const p = cur?.temp?.p; if (cur) cur.temp = null; if (p) drawM
 async function finish(e) {
   if (!drag || e.pointerId !== drag.id) return;
   const g = drag, tap = !g.moved && Date.now() - g.t < 600;
+  quiet = e.pointerType === 'mouse' && tap && !g.mv ? (Date.now() - quietAt < 900 ? quiet : 0) + 1 : 0; quietAt = Date.now();
   if (g.f) cancelAnimationFrame(g.f);
   if (g.mv) return endMove(g);
   // two quick taps of the Pencil tip swap the eraser with the last tool, and undo whatever the taps themselves did
@@ -707,7 +738,7 @@ function drawTools() {
   if (held?.on) return;
   const at = $('tools').scrollLeft, atY = $('tools').scrollTop;
   const c = COLORS[color], v = `--c:${c.h};--l:${c.l}`, sized = ['ul', 'sq', 'st', 'bx', 'pen', 'brush'].includes(tool);
-  $('tools').innerHTML = toolList().filter(k => k === tool || !layout.hide.includes(k)).map(k => [k, TOOLS[k]]).map(([k, t]) => `<button class="t" data-tool="${k}" style="${v}" aria-pressed="${k === tool}" aria-label="${t[0]}" title="${t[0]} (${t[2]})"><svg viewBox="0 0 28 28">${t[1]}</svg><span>${t[0]}</span></button>`).join('')
+  $('tools').innerHTML = toolList().filter(k => k === tool || !layout.hide.includes(k)).map(k => [k, TOOLS[k]]).map(([k, t]) => `<button class="t" data-tool="${k}" style="${v}" aria-pressed="${k === tool}" aria-label="${t[0]}" title="${t[0]}${howTo(k) ? ` (${howTo(k)})` : ''}"><svg viewBox="0 0 28 28">${t[1]}</svg><span>${t[0]}</span></button>`).join('')
     + '<i></i>' + COLORS.map((k, i) => `<button class="c" data-color="${i}" data-n="${i + 1}" style="--c:${tool === 'pen' || (sized && tool !== 'brush') ? k.l : k.h}" aria-pressed="${i === color}" aria-label="${esc(names[i])}" title="${esc(names[i])} (${i + 1})${i === color ? '. Press again to change the color' : ''}"></button>`).join('')
     + `<i></i><button class="w" id="thick" style="--s:${[3, 6, 11][width]}px" aria-label="Thickness: ${['thin', 'medium', 'thick'][width]}. Press to change" title="Thickness" ${sized ? '' : 'disabled'}></button>`;
   $('tools').scrollLeft = at; $('tools').scrollTop = atY; $('tools').classList.toggle('fits', $('tools').scrollWidth <= $('tools').clientWidth + 1 && $('tools').scrollHeight <= $('tools').clientHeight + 1); stage.dataset.tool = tool; drawUndo();
@@ -747,16 +778,18 @@ function colorMenu(btn, i) {
 }
 function customize() {
   const D = $('cust'), arrow = (k, d, t) => `<button type="button" data-mv="${d}" data-k="${k}" aria-label="Move ${TOOLS[k][0]} ${t}"><svg viewBox="0 0 24 24"><path d="${d < 0 ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'}"/></svg></button>`;
-  const fill = () => { const at = D.scrollTop, L = toolList(); D.innerHTML = `<h2>Customize</h2><h3>Colors</h3><section class="cc">${COLORS.map((c, i) => `<label><input type="color" data-i="${i}" value="${c.p || c.h}">${i + 1}. ${esc(names[i])}</label>`).join('')}</section>
+  const fill = () => { const at = D.scrollTop, L = toolList(); if (custTab === 'keys') return fillKeys(); D.innerHTML = `${custTabs()}<h3>Colors</h3><section class="cc">${COLORS.map((c, i) => `<label><input type="color" data-i="${i}" value="${c.p || c.h}">${i + 1}. ${esc(names[i])}</label>`).join('')}</section>
 <h3>Toolbar position</h3><section class="dk">${[['top', 'Top'], ['bottom', 'Bottom'], ['left', 'Left'], ['right', 'Right']].map(([k, t]) => `<button type="button" class="btn" data-dock="${k}" aria-pressed="${layout.dock === k}">${t}</button>`).join('')}</section>
 <h3>Tools</h3><p>Untick a tool to hide it. You can also hold a tool in the toolbar and slide it to a new place.</p><section class="tt">${L.map((k, i) => `<article><label><input type="checkbox" data-k="${k}" ${layout.hide.includes(k) ? '' : 'checked'}>${icon(k, color)}${TOOLS[k][0]}</label>${i ? arrow(k, -1, 'earlier') : ''}${i < L.length - 1 ? arrow(k, 1, 'later') : '<span></span>'}</article>`).join('')}</section>
 <div><button type="button" class="btn" data-reset>Reset all</button><button type="button" class="btn main" data-done>Done</button></div>`; D.scrollTop = at };
   fill(); if (!D.open) D.showModal();
   D.oninput = e => { const d = e.target.dataset; if (d.i != null) setColor(+d.i, e.target.value) };
-  D.onchange = e => { const d = e.target.dataset; if (d.i != null) return fill(); layout.hide = layout.hide.filter(k => k !== d.k); if (!e.target.checked) layout.hide.push(d.k); saveLayout() };
+  D.onchange = e => { if (custTab === 'keys') return keysChange(e); const d = e.target.dataset; if (d.i != null) return fill(); layout.hide = layout.hide.filter(k => k !== d.k); if (!e.target.checked) layout.hide.push(d.k); saveLayout() };
   D.onclick = e => {
     if (e.target === D) return D.close(); const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
     if ('done' in d) return D.close();
+    if (d.tab) { custTab = d.tab; rec = null; D.scrollTop = 0; fill(); return D.querySelector('nav [aria-pressed=true]').focus() }
+    if (custTab === 'keys') return keysClick(d);
     if (d.dock) layout.dock = d.dock;
     if (d.mv) { const o = toolList(), i = o.indexOf(d.k); o.splice(i, 1); o.splice(i + +d.mv, 0, d.k); layout.order = o }
     if ('reset' in d) { Object.assign(layout, {order: [], hide: [], dock: 'top'}); COLORS.forEach((c, i) => setColor(i, null)) }
@@ -776,11 +809,129 @@ $('pgN').onkeydown = e => { if (e.key === 'Enter') e.target.blur() };
 const setPaper = p => { pagesEl.className = p === 'plain' ? '' : p; local.set('paper', p) };
 $('more').onclick = () => {
   if (!$('menu').hidden) return closeMenu(); closePop(); $('more').setAttribute('aria-expanded', true); const p = local.get('paper', 'plain');
-  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label><label><input type="checkbox" id="dtap" ${twoTap ? 'checked' : ''}>Pencil double-tap erases</label><button data-a="cust">Customize toolbar and colors</button>${matchMedia('(pointer:fine)').matches ? `<hr><p class="keys"><b>Keys:</b> 1–7 colors (also colors selected text) · ${Object.values(TOOLS).map(t => `${t[2]} ${t[0].toLowerCase()}`).join(' · ')} · L lock</p>` : ''}${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}<p class="keys">Version ${HL_V}</p>`, a => {
+  openMenu($('more'), `<button data-a="fit">Fit page to width</button><button data-a="in">Zoom in</button><button data-a="out">Zoom out</button><hr>${[['plain', 'White paper'], ['warm', 'Warm paper'], ['night', 'Night paper']].map(([k, t]) => `<button data-a="${k}" aria-pressed="${k === p}">${t}</button>`).join('')}<hr><button data-a="tp">Copy this page's text</button><button data-a="ta">Copy all the text</button><hr><label><input type="checkbox" id="fing" ${fingerDraws() ? 'checked' : ''}>Fingers can mark</label><label><input type="checkbox" id="dtap" ${twoTap ? 'checked' : ''}>Pencil double-tap erases</label><button data-a="cust">Settings and shortcuts</button>${matchMedia('(pointer:fine)').matches ? `<hr><p class="keys"><b>Keys:</b> 1–7 colors (also colors selected text) · ${Object.keys(TOOLS).filter(k => sc.keys[k]).map(k => `${showKey(sc.keys[k])} ${TOOLS[k][0].toLowerCase()}`).join(' · ')} · L lock</p>` : ''}${downloads ? '<hr><button data-a="save">Download with marks</button>' : ''}<p class="keys">Version ${HL_V}</p>`, a => {
     if (a === 'in' || a === 'out') return userZoom(a === 'in' ? zoom * 1.2 : zoom / 1.2);
     closeMenu(); if (a === 'cust') customize(); else if (a === 'fit') { userZoom(fitWidth()); centre() } else if (a === 'save') exportPdf(); else if (a === 'tp' || a === 'ta') copyText(a === 'ta'); else setPaper(a);
   });
 };
+
+/* ---------- mouse buttons and keyboard shortcuts ----------
+   Each mouse button is a slot with a tool and a stand-in shortcut. Where the browser reports the button, the button works directly;
+   where Back or Forward is swallowed, Logi Options+ can be told to send the stand-in shortcut and the same slot answers. */
+const SLOTS = [['wheel', 'Scroll wheel click', 1], ['upper', 'Upper side button', 4], ['lower', 'Lower side button', 3]];
+const SC0 = () => ({mouse: {wheel: 'hl', upper: 'bx', lower: 'ul'}, alt: {wheel: 'Ctrl+Shift+1', upper: 'Ctrl+Shift+2', lower: 'Ctrl+Shift+3'}, keys: Object.fromEntries(Object.entries(TOOLS).map(([k, t]) => [k, t[2]]))});
+const sc = SC0();
+{ const s = local.get('shortcuts', null); if (s && typeof s === 'object') for (const g in sc) for (const k in sc[g]) { const v = s[g]?.[k]; if (typeof v === 'string' && v.length < 40 && (g !== 'mouse' || !v || TOOLS[v])) sc[g][k] = v } }
+const saveKeys = () => { local.set('shortcuts', sc); drawTools() };
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const KEYNAME = {BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backslash: '\\', Backquote: '`', Minus: '-', Equal: '='};
+const showKey = c => c.split('+').map(p => p === 'Meta' ? (MAC ? 'Cmd' : 'Win') : p === 'Alt' && MAC ? 'Option' : KEYNAME[p] || p.replace(/^Numpad(.)/, 'Numpad $1')).join(' + ');
+const howTo = k => [sc.keys[k] && showKey(sc.keys[k]), ...SLOTS.filter(s => sc.mouse[s[0]] === k).map(s => s[1].toLowerCase())].filter(Boolean).join(', ');
+function comboOf(e) {
+  if (['Control', 'Shift', 'Alt', 'Meta', 'CapsLock', 'Dead', 'Process', 'Unidentified'].includes(e.key) && !/^(Key|Digit|F\d)/.test(e.code || '')) return '';
+  const code = e.code || '', base = /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : /^(Key|Digit)/.test(code) ? code.replace(/^(Key|Digit)/, '') : code || e.key; if (!base || base === '+') return '';
+  return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta', base].filter(Boolean).join('+');
+}
+// what a pressed key means: a mouse slot's stand-in first, then a tool. A plain letter also works with Shift or Caps Lock held
+function findKey(e) {
+  const c = comboOf(e); if (!c) return null;
+  const s = SLOTS.find(s => sc.alt[s[0]] === c); if (s) return {id: s[0], k: sc.mouse[s[0]], how: `${s[1].toLowerCase()}, by ${showKey(c)}`, slot: true};
+  const at = c => Object.keys(TOOLS).find(k => sc.keys[k] && sc.keys[k] === c), k = at(c) || (/^Shift\+[A-Z]$/.test(c) ? at(c.slice(6)) : null);
+  return k ? {id: k, k, how: showKey(sc.keys[k])} : null;
+}
+function taken(c) {
+  const p = c.split('+'), b = p.at(-1), cmd = p.includes('Ctrl') || p.includes('Meta');
+  if (!cmd && !p.includes('Alt') && /^[1-7]$/.test(b) && p.length === 1) return `${b} picks color ${b}`;
+  if (c === 'L') return 'L locks the page';
+  if (/^(Arrow|Page|Home$|End$|Space$|Tab$|Enter$|NumpadEnter$|Escape$|Backspace$|Delete$)/.test(b) && p.length < 3) return 'That key moves around the page or closes things';
+  if (cmd && (/^[ZYFC]$/.test(b) || /^(Minus|Equal|NumpadAdd|NumpadSubtract)$/.test(b))) return 'The highlighter already uses that for undo, search, copy or zoom';
+  if (cmd && !p.includes('Alt') && /^[TWNQRLPSAVX0]$/.test(b)) return 'Your browser needs that one';
+  return '';
+}
+const viewing = e => cur && !$('reader').hidden && !document.querySelector('dialog[open]') && !e.target.closest?.('input,textarea,select');
+const testing = () => $('cust').open && custTab === 'keys';
+// a shortcut always lands on its tool: pressing it again changes nothing. The eraser's own key still swaps back, as it always did
+function useShortcut(h) {
+  if (!h.k || drag) return;
+  if (h.k === 'erase' && !h.slot) return swapEraser();
+  setTool({tool: h.k}); toast(`${TOOLS[h.k][0]} (${h.how})`, 1400);
+}
+const btnDown = {}; let sideAt = 0;
+function mouseButton(e) {
+  const s = SLOTS.find(s => s[2] === e.button), test = testing(); if (!s) { if (test && e.type === 'mousedown' && e.button > 2) heard(`Your browser reports this as button ${e.button + 1}, which is not one of the three.`); return }
+  const k = sc.mouse[s[0]]; if (!test && (!k || !viewing(e))) return; // unassigned buttons keep their normal browser job
+  e.preventDefault(); if (e.button > 2) sideAt = Date.now();
+  if (e.type === 'auxclick') return;
+  const first = e.type === 'mousedown' || !btnDown[e.button]; btnDown[e.button] = e.type === 'mousedown'; if (!first) return; // some browsers send only the release
+  if (rec) return heard(rec.g === 'alt' && rec.id === s[0] ? `Your browser sees the ${s[1].toLowerCase()} directly, so it needs no shortcut. Press Esc to keep the one it has.` : 'Press keys on the keyboard for this one, or Esc to cancel.');
+  if (test) return heard(`${s[1]} detected: ${k ? TOOLS[k][0] : 'unassigned'}`, s[0]);
+  useShortcut({k, how: s[1].toLowerCase(), slot: true});
+}
+for (const t of ['mousedown', 'mouseup', 'auxclick']) addEventListener(t, mouseButton, {capture: true, passive: false});
+// if a browser goes Back anyway, stay in the PDF
+const stayed = () => { if (cur && Date.now() - sideAt < 800 && location.hash.slice(1) !== cur.id) { history.pushState(null, '', '#' + cur.id); return true } };
+let rec = null, custTab = 'bar', hitT;
+function heard(text, id) {
+  const o = $('scT'); if (!o) return; o.textContent = text; for (const a of $('cust').querySelectorAll('.hit')) a.classList.remove('hit'); o.classList.toggle('on', !!id);
+  if (id) { $('cust').querySelector(`article[data-row="${id}"]`)?.classList.add('hit'); clearTimeout(hitT); hitT = setTimeout(() => { for (const a of $('cust').querySelectorAll('.hit')) a.classList.remove('hit') }, 1500) }
+}
+function record(g, id) { rec = {g, id}; fillKeys(); heard('Press the keys you want. Esc cancels, Backspace removes the shortcut.') }
+addEventListener('keydown', e => {
+  if (!testing()) return;
+  if (!rec) { if (/INPUT|SELECT/.test(e.target.tagName) && !e.ctrlKey && !e.altKey && !e.metaKey) return; const h = findKey(e); if (h) { e.preventDefault(); if (!e.repeat) heard(`${showKey(comboOf(e))} detected: ${h.k ? TOOLS[h.k][0] : 'unassigned'}${h.slot ? ` (${SLOTS.find(s => s[0] === h.id)[1].toLowerCase()})` : ''}`, h.id) } return }
+  e.preventDefault(); e.stopImmediatePropagation(); if (e.repeat) return;
+  const {g, id} = rec, plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey, label = g === 'alt' ? SLOTS.find(s => s[0] === id)[1] : TOOLS[id][0];
+  if (e.key === 'Escape') { rec = null; fillKeys(); return heard('Nothing changed.') }
+  if (plain && (e.key === 'Backspace' || e.key === 'Delete')) { rec = null; sc[g][id] = ''; saveKeys(); fillKeys(); return heard(`${label} has no shortcut now.`) }
+  const c = comboOf(e); if (!c) return; const no = taken(c); if (no) return heard(`${showKey(c)} is not free. ${no}. Try another.`);
+  let from = ''; for (const G of ['alt', 'keys']) for (const k in sc[G]) if (sc[G][k] === c && !(G === g && k === id)) { sc[G][k] = ''; from = G === 'alt' ? SLOTS.find(s => s[0] === k)[1] : TOOLS[k][0] }
+  rec = null; sc[g][id] = c; saveKeys(); fillKeys(); heard(`${label} is now ${showKey(c)}.${from ? ` It was taken from ${from}.` : ''} Press it to test.`);
+}, true);
+$('cust').addEventListener('cancel', e => { if (rec) { e.preventDefault(); rec = null; fillKeys(); heard('Nothing changed.') } });
+$('cust').addEventListener('close', () => { rec = null });
+const custTabs = () => `<h2>Settings</h2><nav>${[['bar', 'Toolbar and colors'], ['keys', 'Mouse & Keyboard Shortcuts']].map(([k, t]) => `<button type="button" data-tab="${k}" aria-pressed="${custTab === k}">${t}</button>`).join('')}</nav>`;
+function fillKeys() {
+  const D = $('cust'), at = D.scrollTop, was = document.activeElement?.dataset, said = $('scT')?.textContent;
+  const key = (g, id, name) => { const on = rec?.g === g && rec.id === id, c = sc[g][id]; return `<button type="button" class="kb" data-rec="${g}" data-id="${id}" aria-pressed="${on}" aria-label="Shortcut for ${name}: ${c ? showKey(c) : 'none'}. Press to record a new one">${on ? 'Press keys…' : c ? esc(showKey(c)) : 'None'}</button>` };
+  D.innerHTML = `${custTabs()}<output id="scT" aria-live="polite">${esc(said || 'Press a mouse button or a shortcut here to test it.')}</output>
+<h3>Mouse buttons</h3><section class="ms">${SLOTS.map(([id, name]) => `<article data-row="${id}"><b>${name}</b><select data-slot="${id}" aria-label="${name} action"><option value="">Unassigned</option>${Object.entries(TOOLS).map(([k, t]) => `<option value="${k}" ${sc.mouse[id] === k ? 'selected' : ''}>${t[0]}</option>`).join('')}</select>${key('alt', id, name)}</article>`).join('')}</section>
+<p>Nothing detected when you press a side button? Your browser is keeping it. In Logi Options+, set that button to a keyboard shortcut and enter the one shown beside it here.</p>
+<h3>Keyboard</h3><p>Press a shortcut to record a new one.</p><section class="tt">${toolList().map(k => `<article data-row="${k}"><span class="nm">${icon(k, color)}${TOOLS[k][0]}</span>${key('keys', k, TOOLS[k][0])}</article>`).join('')}</section>
+<div><button type="button" class="btn" data-defaults>Reset to Defaults</button><button type="button" class="btn main" data-done>Done</button></div>`;
+  D.scrollTop = at; if (was?.rec) D.querySelector(`[data-rec="${was.rec}"][data-id="${was.id}"]`)?.focus({preventScroll: true}); else if (was?.slot) D.querySelector(`[data-slot="${was.slot}"]`)?.focus({preventScroll: true});
+}
+function keysChange(e) { const s = e.target.dataset.slot; if (!s) return; sc.mouse[s] = e.target.value; saveKeys(); heard(`${SLOTS.find(x => x[0] === s)[1]}: ${sc.mouse[s] ? TOOLS[sc.mouse[s]][0] : 'unassigned, so your browser uses it as normal'}. Press it to test.`) }
+function keysClick(d) {
+  if (d.rec) return rec?.g === d.rec && rec.id === d.id ? (rec = null, fillKeys(), heard('Nothing changed.')) : record(d.rec, d.id);
+  if ('defaults' in d) { rec = null; Object.assign(sc, SC0()); saveKeys(); fillKeys(); heard('All shortcuts are back to the defaults.') }
+}
+
+/* ---------- double-click marks one word ---------- */
+const SPLIT = /[\/|\u2013\u2014\u2190-\u21ff]/, EDGE = /[\s.,;:!?()[\]{}"'“”‘’«»…•▪*]/;
+// the word under the point with its own left and right edges: no comma, bracket or neighbor across a slash
+function wordAt(ws, x, y) {
+  const near = ws.filter(w => x >= w.x - 1.5 && x <= w.X + 1.5 && y >= w.y - 1 && y <= w.Y + 1), hit = near.sort((a, b) => Math.abs((a.y + a.Y) / 2 - y) - Math.abs((b.y + b.Y) / 2 - y))[0]; if (!hit) return null;
+  const grp = ws.filter(w => w.g === hit.g); if (!grp.every(w => w.lv)) return grp;
+  const C = []; for (const w of grp) { meas.font = w.f; const full = meas.measureText(w.s).width || 1, q = w.src, px = q.P ? i => q.x + q.P[w.i + i] : i => w.x + (w.X - w.x) * meas.measureText(w.s.slice(0, i)).width / full; for (let i = 0; i < w.s.length; i++) C.push({c: w.s[i], w, x: px(i), X: px(i + 1)}) }
+  let k = C.findIndex(o => o.w === hit && x <= o.X); if (k < 0) k = C.findLastIndex(o => o.w === hit); let a = 0, b = C.length;
+  if (!SPLIT.test(C[k].c)) { a = k; while (a > 0 && !SPLIT.test(C[a - 1].c)) a--; b = k + 1; while (b < C.length && !SPLIT.test(C[b].c)) b++ }
+  while (a < b && EDGE.test(C[a].c)) a++; while (b > a && EDGE.test(C[b - 1].c)) b--; if (a >= b) return null;
+  const out = []; for (const o of C.slice(a, b)) { const l = out.at(-1); if (l && l.own === o.w) { l.X = o.X; l.s += o.c } else out.push({...o.w, own: o.w, x: o.x, X: o.X, s: o.c}) }
+  return out;
+}
+stage.addEventListener('mousedown', e => { if (!e.button && e.detail > 1) e.preventDefault() }); // no stray browser selection
+let quiet = 0, quietAt = 0; // clicks in a row that did not drag, from a mouse
+stage.addEventListener('dblclick', async e => {
+  if (e.button || quiet < 2 || !cur || moving || drag || !TEXT.has(tool)) return; quiet = 0; e.preventDefault();
+  const me = cur, t = tool, sheet = sheetAt(e.clientX, e.clientY); if (!sheet) return; const p = +sheet.dataset.p, q = ptIn(sheet, e);
+  closePop(); const all = await exactWords(p); if (cur !== me) return;
+  if (!all.length) return toast('This page is a scan with no text to find words in. Drag to mark it instead.', 3500);
+  const ws = wordAt(all, q.x, q.y); if (!ws) return;
+  const r = toRects(ws); if (t === 'bx') for (const o of r) { o.x += .7; o.X -= .7; o.y -= 1.2; o.Y += .5 } // clear of tall letters, close at the sides
+  const same = me.s.marks(p).find(([, m]) => m.t === t && num(m.c) === color && r.every(o => rects(m).some(q => sameLine(o, q) && q.x <= o.x + 1 && q.X >= o.X - 1)));
+  if (same) return; // already marked just like this
+  addText(p, t, ws, r);
+});
 
 /* ---------- auto-highlight: ChatGPT picks the phrases, the page colors them ---------- */
 const KINDS = ['Definition', 'Treatment', 'Diagnosis', 'Signs and symptoms', 'Cause or risk factor', 'Easy to miss'];
@@ -1018,7 +1169,8 @@ async function exportPdf() {
 /* ---------- keys, files, start ---------- */
 addEventListener('keydown', e => {
   if (!cur || /INPUT|TEXTAREA/.test(e.target.tagName) || document.querySelector('dialog[open]')) { if (e.key === 'Escape') closePop(); return }
-  const k = e.key.toLowerCase();
+  const k = e.key.toLowerCase(), short = findKey(e);
+  if (short?.k && !e.target.closest?.('select')) { e.preventDefault(); if (!e.repeat) useShortcut(short); return }
   if (e.metaKey || e.ctrlKey) {
     if (k === 'z') { e.preventDefault(); e.shiftKey ? step(redo, undo) : step(undo, redo) } else if (k === 'y') { e.preventDefault(); step(redo, undo) }
     else if (k === 'f') { e.preventDefault(); if ($('panel').hidden) $('side').click(); showTab('find'); $('find').focus() }
@@ -1028,7 +1180,7 @@ addEventListener('keydown', e => {
   if (e.key === 'Escape') { stopMove(); closePop(); clearSel(); closeMenu(); setTool({tool: 'read'}) }
   else if (k >= '1' && k <= '7') { const dot = !$('pop').hidden && $('pop').querySelector(`.dot[data-c="${k - 1}"]`); if (dot) dot.click(); else setTool({color: k - 1}) } // selected text or an open mark takes the color
   else if (k === 'arrowright') jump(Math.min(cur.page + 1, cur.d.pages)); else if (k === 'arrowleft') jump(Math.max(cur.page - 1, 1));
-  else { const t = Object.keys(TOOLS).find(t => TOOLS[t][2].toLowerCase() === k); if (t === 'erase') swapEraser(); else if (t) setTool({tool: t}); else if (k === 'l') setLock((lock + 1) % 3) }
+  else if (k === 'l') setLock((lock + 1) % 3);
 });
 if (LOCAL) {
   $('bakAll').onclick = () => saveBackup(library); $('bakOpen').onclick = () => $('bfile').click();
@@ -1043,7 +1195,7 @@ $('cards').onclick = e => { const o = e.target.closest('[data-open]'), m = e.tar
 addEventListener('dragover', e => { e.preventDefault(); if (!cur) document.body.classList.add('over') });
 addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('over') });
 addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('over'); const f = [...(e.dataTransfer?.files || [])]; if (f.length) { if (cur) go(''); addFiles(f) } });
-addEventListener('popstate', () => route()); addEventListener('hashchange', () => route());
+addEventListener('popstate', () => stayed() || route()); addEventListener('hashchange', () => stayed() || route());
 addEventListener('pagehide', () => { closePop(); sendMeta() });
 document.addEventListener('visibilitychange', () => { if (document.hidden && cur) { sendMeta(); for (const p in cur.s.pend) cur.s.flush(+p) } });
 // tabs and Home Screen apps can stay open for days, so look for a newer version when they come back
