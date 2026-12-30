@@ -182,12 +182,16 @@ function txRow(t) {
 }
 
 function longDate(d) { return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }); }
+function dueAmount(cut) {
+  var later = cut ? D.tx.reduce(function (a, t) { return a + (t.method === D.cardMethod && t.date > cut ? t.amount : 0); }, 0) : 0;
+  return { due: Math.max(0, D.summary.card.outstanding - later), later: later };
+}
 function dueSign() {
   var due = D.settings.dueDate, cut = D.settings.cutoffDate;
   if (!due && !cut) return '<button class="link" data-act="settings">Add your card due date and statement date</button>';
   var days = due ? Math.round((Date.parse(due) - Date.parse(D.today)) / 86400000) : null;
   var when = days === null ? '' : days < 0 ? 'This date has passed. Change it in Settings.' : days === 0 ? 'Due today' : days === 1 ? 'Due tomorrow' : 'In ' + days + ' days';
-  return '<div class="due' + (days !== null && days <= 3 ? ' soon' : '') + '"><span>Next due date</span><b>' + (due ? longDate(due) : 'Not set') + '</b><em>' + when + '</em><div><span>Statement (cutoff) date</span><strong>' + (cut ? longDate(cut) : 'Not set') + '</strong></div></div>';
+  return '<div class="due' + (days !== null && days <= 3 ? ' soon' : '') + '"><span>Next due date</span><b>' + (due ? longDate(due) : 'Not set') + '</b><em>' + when + '</em><div><span>Total to pay</span><strong class="due-amt">' + peso(dueAmount(cut).due) + '</strong>' + (dueAmount(cut).later ? '<small>' + peso(dueAmount(cut).later) + ' bought after the statement date goes on the next one.</small>' : '') + '</div><div><span>Statement (cutoff) date</span><strong>' + (cut ? longDate(cut) : 'Not set') + '</strong></div></div>';
 }
 function vCard() {
   var c = D.summary.card, T = D.types;
