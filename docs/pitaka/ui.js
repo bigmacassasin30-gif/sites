@@ -1,7 +1,7 @@
 
 'use strict';
 var D = null;
-var ui = { tab: 'home', period: 'month', month: null, q: '', cat: '', method: '', when: '', owedView: 'open', loadedAt: 0, busy: false };
+var ui = { tab: 'home', period: 'month', month: null, q: '', cat: '', method: '', when: '', owedView: 'open', mineWhen: '', loadedAt: 0, busy: false };
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 var dlg = $('#dlg'), form = null;
@@ -47,11 +47,11 @@ function render() {
   $('#main').removeAttribute('aria-busy');
   $$('nav button').forEach(function (b) { if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   $('.dock').hidden = innerWidth < 900 && (ui.tab === 'card' || ui.tab === 'owed');
-  var title = { home: 'Dashboard', list: 'Expenses', card: 'Credit Card', owed: 'Reimbursements' }[ui.tab];
+  var title = { home: 'Dashboard', list: 'Expenses', mine: 'My expenses', card: 'Credit Card', owed: 'Reimbursements' }[ui.tab];
   var h = '<header class="top"><h1>' + title + '</h1><button class="icon" data-act="refresh" aria-label="Refresh from Google Sheets. Last synced ' + esc(D.syncedAt) + '" title="Synced ' + esc(D.syncedAt) + '">' + icon('sync', 'spin') + '</button><button class="icon" data-act="settings" aria-label="Settings">' + icon('gear') + '</button></header>';
   if (D.settings.sample) h += '<div class="note">These are fictional sample records.<button data-act="clear">Clear them and start with my own</button></div>';
   D.warnings.forEach(function (w) { h += '<div class="note warn">' + esc(w) + '</div>'; });
-  $('#main').innerHTML = h + { home: vHome, list: vList, card: vCard, owed: vOwed }[ui.tab]();
+  $('#main').innerHTML = h + { home: vHome, list: vList, mine: vMine, card: vCard, owed: vOwed }[ui.tab]();
   if (ui.tab === 'list') fillList();
 }
 
@@ -150,6 +150,29 @@ function fillList() {
     h += '</div>';
   }
   $('#results').innerHTML = h;
+}
+function myPart(t) { return t.amount - t.share - ((t.refunded || 0) - (t.refundedShare || 0)); }
+function vMine() {
+  var all = D.tx.filter(function (t) { return myPart(t) > 0; });
+  var months = all.map(function (t) { return t.date.slice(0, 7); }).filter(function (m, i, a) { return a.indexOf(m) === i; }).sort().reverse();
+  if (ui.mineWhen && months.indexOf(ui.mineWhen) < 0) ui.mineWhen = '';
+  var list = all.filter(function (t) { return !ui.mineWhen || t.date.slice(0, 7) === ui.mineWhen; }).sort(function (a, b) { return b.date.localeCompare(a.date) || b.created.localeCompare(a.created); });
+  var total = 0, onCard = 0;
+  list.forEach(function (t) { total += myPart(t); if (t.method === D.cardMethod) onCard += myPart(t); });
+  var h = '<div class="narrow"><section><span class="mute small">Spent on myself</span><b class="num mine-total">' + peso(total) + '</b><p class="small mute">' + list.length + (list.length === 1 ? ' expense' : ' expenses') + (onCard ? ', ' + peso(onCard) + ' on the BDO card' : '') + '</p></section>';
+  h += '<div class="filters"><select id="f-mine" class="wide" aria-label="Month">' + opts(months.map(function (m) { return [m, monthName(m)]; }), ui.mineWhen, 'All dates') + '</select></div>';
+  if (!list.length) return h + '<p class="empty"><b>No expenses of your own yet</b>Purchases that nobody pays you back for show here.</p></div>';
+  var day = '';
+  list.forEach(function (t) {
+    if (t.date !== day) {
+      if (day) h += '</div>';
+      day = t.date;
+      h += '<div class="day"><span>' + (day === D.today ? 'Today' : fmtDate(day, { weekday: 'short' })) + '</span>' + P(list.reduce(function (a, x) { return a + (x.date === day ? myPart(x) : 0); }, 0)) + '</div><div class="list">';
+    }
+    var sub = esc(t.cat) + ', <span class="' + (t.method === D.cardMethod ? 'bdo' : '') + '">' + esc(methodName(t.method)) + '</span>';
+    h += '<button class="row" data-act="edit-tx" data-id="' + esc(t.id) + '">' + mark(catIcon(t.cat)) + '<span class="what"><b>' + esc(t.desc) + '</b><small>' + sub + '</small></span><span class="r"><b class="num">' + peso(myPart(t)) + '</b>' + (myPart(t) !== t.amount ? '<small>of ' + peso(t.amount) + '</small>' : '') + '</span></button>';
+  });
+  return h + '</div></div>';
 }
 function txRow(t) {
   var extra = '';
@@ -434,6 +457,7 @@ document.addEventListener('click', function (e) {
 document.addEventListener('change', function (e) {
   if (e.target.type === 'radio' && document.activeElement && document.activeElement !== e.target) document.activeElement.blur(); /* puts the iPhone keyboard away */
   if (e.target.name === 'ov') { ui.owedView = e.target.value; render(); }
+  if (e.target.id === 'f-mine') { ui.mineWhen = e.target.value; render(); }
   var k = { 'f-when': 'when', 'f-cat': 'cat', 'f-method': 'method' }[e.target.id]; if (k) { ui[k] = e.target.value; fillList(); }
 });
 document.addEventListener('input', function (e) { if (e.target.id === 'q') { ui.q = e.target.value; fillList(); } });
