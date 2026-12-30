@@ -1,5 +1,5 @@
 'use strict';
-const HL_V = '2026-12-30';
+const HL_V = '2026-12-30b';
 if (window.HL_LOCAL && document.documentElement.dataset.v !== HL_V) { // an old saved page with newer code: fetch the matching page once
   let tried = true; try { tried = sessionStorage.getItem('hl-v') === HL_V; sessionStorage.setItem('hl-v', HL_V) } catch {}
   if (!tried) { fetch(location.pathname, {cache: 'reload'}).catch(() => {}).finally(() => location.reload()); throw new Error('Updating the page') }
@@ -1135,32 +1135,66 @@ async function listToc() {
 }
 
 /* ---------- download a copy with the marks drawn in ---------- */
+// The marks in the copy are the very shapes drawn on screen (svgOf), turned into PDF drawing commands, so the two cannot drift apart.
+function pathOps(d) {
+  const T = d.match(/[a-z]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) || [], f = v => +v.toFixed(3), out = []; let i = 0, c = '', x = 0, y = 0, sx = 0, sy = 0; const n = () => +T[i++];
+  while (i < T.length) {
+    if (/^[a-z]$/i.test(T[i])) c = T[i++]; const r = c === c.toLowerCase(), C = c.toUpperCase();
+    if (C === 'Z') { out.push('h'); x = sx; y = sy; continue }
+    if (C === 'Q') { const a = n() + (r ? x : 0), b = n() + (r ? y : 0), X = n() + (r ? x : 0), Y = n() + (r ? y : 0); out.push(`${f(x + (a - x) * 2 / 3)} ${f(y + (b - y) * 2 / 3)} ${f(X + (a - X) * 2 / 3)} ${f(Y + (b - Y) * 2 / 3)} ${f(X)} ${f(Y)} c`); x = X; y = Y; continue }
+    if (C === 'H') x = n() + (r ? x : 0); else if (C === 'V') y = n() + (r ? y : 0); else if (C === 'M' || C === 'L') { const a = n(), b = n(); x = a + (r ? x : 0); y = b + (r ? y : 0) } else break;
+    out.push(`${f(x)} ${f(y)} ${C === 'M' ? 'm' : 'l'}`); if (C === 'M') { sx = x; sy = y; c = r ? 'l' : 'L' }
+  }
+  return out.join('\n');
+}
+function rectPath(x, y, w, h, r) {
+  const a = Math.min(r, w / 2), b = Math.min(r, h / 2), k = .44772, f = v => +v.toFixed(3), p = (...v) => v.map(f).join(' '); if (!(a > 0 && b > 0)) return `${p(x, y, w, h)} re`;
+  const X = x + w, Y = y + h;
+  return `${p(x + a, y)} m ${p(X - a, y)} l ${p(X - a * k, y, X, y + b * k, X, y + b)} c ${p(X, Y - b)} l ${p(X, Y - b * k, X - a * k, Y, X - a, Y)} c ${p(x + a, Y)} l ${p(x + a * k, Y, x, Y - b * k, x, Y - b)} c ${p(x, y + b)} l ${p(x, y + b * k, x + a * k, y, x + a, y)} c h`;
+}
+function svgOps(html, alphas) {
+  const g = document.createElementNS('http://www.w3.org/2000/svg', 'g'); g.innerHTML = html;
+  const rgb = h => [1, 3, 5].map(i => +(parseInt(h.slice(i, i + 2), 16) / 255).toFixed(4)).join(' '), out = [];
+  for (const e of g.children) {
+    const a = k => e.getAttribute(k), v = k => num(a(k)), paint = k => /^#[0-9a-f]{6}$/i.test(a(k) || '') ? a(k) : '', F = paint('fill'), S = paint('stroke'); if (!F && !S) continue;
+    const o = ['q'], op = a('opacity'); if (op) { alphas.add(op); o.push(`/A${op.replace(/\D/g, '')} gs`) }
+    if (F) o.push(rgb(F) + ' rg'); if (S) o.push(`${rgb(S)} RG ${v('stroke-width') || 1} w ${a('stroke-linecap') === 'round' ? 1 : 0} J ${a('stroke-linejoin') === 'round' ? 1 : 0} j`);
+    o.push(e.tagName === 'rect' ? rectPath(v('x'), v('y'), v('width'), v('height'), v('rx')) : pathOps(a('d') || ''), F && S ? 'B' : F ? 'f' : 'S', 'Q'); out.push(o.join('\n'));
+  }
+  return out.join('\n');
+}
+async function markedPdf(me) {
+  const L = PDFLib, doc = await L.PDFDocument.load(await me.pdf.getData()), X = doc.context, N = L.PDFName.of;
+  for (const p of me.s.pages()) {
+    const marks = me.s.marks(p); if (!marks.length) continue;
+    const pg = doc.getPage(p - 1), v = (await me.pdf.getPage(p)).getViewport({scale: 1}), [a, b, c, d, e, f] = lib.Util.inverseTransform(v.transform), M = [a, b, c, d, e, f];
+    const form = (html, box, group) => {
+      const alphas = new Set(), ops = svgOps(html, alphas), gs = {}; for (const o of alphas) gs['A' + o.replace(/\D/g, '')] = {Type: 'ExtGState', ca: +o, CA: +o};
+      return X.register(X.flateStream(ops, {Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: box, Matrix: M, Resources: {ExtGState: gs}, ...(group ? {Group: {Type: 'Group', S: 'Transparency', CS: 'DeviceRGB', I: true}} : {})}));
+    };
+    let hl = '', ov = ''; const notes = [];
+    for (const [, m] of marks) {
+      const note = m.t === 'note', [h, o] = svgOf(note ? m : {...m, n: ''}); hl += h; if (!note) ov += o; if (!m.n) { if (note) ov += o; continue }
+      const at = bounds(m), tag = note ? o : svgOf(m)[1].slice(o.length), w = note ? 20 : 10; if (at) notes.push({text: m.n, tag, x: note ? at.x : at.X + 1, y: note ? at.y : at.y - 5, w, h: note ? 20 : 10.5, c: COLORS[num(m.c)] || COLORS[0]});
+    }
+    const page = [0, 0, v.width, v.height], ops = [];
+    if (hl) ops.push(L.pushGraphicsState(), L.setGraphicsState(pg.node.newExtGState('Mark', X.obj({Type: 'ExtGState', BM: 'Multiply', ca: 1, CA: 1}))), L.drawObject(pg.node.newXObject('Marks', form(hl, page, true))), L.popGraphicsState()); // one layer, blended once
+    if (ov) ops.push(L.pushGraphicsState(), L.setGraphicsState(pg.node.newExtGState('Line', X.obj({Type: 'ExtGState', BM: 'Normal', ca: 1, CA: 1}))), L.drawObject(pg.node.newXObject('Lines', form(ov, page))), L.popGraphicsState());
+    if (ops.length) pg.pushOperators(...ops);
+    if (hl && !pg.node.get(N('Group'))) pg.node.set(N('Group'), X.obj({Type: 'Group', S: 'Transparency', CS: 'DeviceRGB'})); // same screen colors in every PDF reader
+    // a note stays readable in PDF readers, and looks like it does here
+    for (const o of notes) {
+      const s = 1, box = [o.x - s, o.y - s, o.x + o.w + s, o.y + o.h + s], P = [[0, 1], [2, 3]].map(([i, j]) => v.convertToPdfPoint(box[i], box[j])), k = [1, 3, 5].map(i => parseInt(o.c.h.slice(i, i + 2), 16) / 255);
+      pg.node.addAnnot(X.register(X.obj({Type: 'Annot', Subtype: 'Text', Rect: [Math.min(P[0][0], P[1][0]), Math.min(P[0][1], P[1][1]), Math.max(P[0][0], P[1][0]), Math.max(P[0][1], P[1][1])], Contents: L.PDFHexString.fromText(o.text), Name: 'Comment', C: k, F: 4, AP: {N: form(o.tag, box)}})));
+    }
+  }
+  return doc.save();
+}
 async function exportPdf() {
-  const me = cur; toast('Preparing your copy…', 60000);
+  closePop(); const me = cur; toast('Preparing your copy…', 60000);
   try {
     if (!window.PDFLib) await script('lib/pdf-lib.min.js');
-    const L = PDFLib, doc = await L.PDFDocument.load(await me.pdf.getData()), rgb = h => L.rgb(...[1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255));
-    for (const p of me.s.pages()) {
-      const pg = doc.getPage(p - 1), v = (await me.pdf.getPage(p)).getViewport({scale: 1}), at = (x, y) => v.convertToPdfPoint(x, y);
-      const path = pts => pts.map(([x, y], i) => { const [a, b] = at(x, y); return `${i ? 'L' : 'M'}${a.toFixed(2)} ${(-b).toFixed(2)}` }).join('');
-      const stroke = (pts, col, w, o = {}) => pg.drawSvgPath(path(pts), {x: 0, y: 0, borderColor: rgb(col), borderWidth: w, borderLineCap: L.LineCapStyle.Round, ...o});
-      const fill = (r, col, o = 1) => { const [a, b] = at(r.x, r.y), [c, d] = at(r.X, r.Y); pg.drawRectangle({x: Math.min(a, c), y: Math.min(b, d), width: Math.abs(a - c), height: Math.abs(b - d), color: rgb(col), opacity: o, blendMode: L.BlendMode.Multiply}) };
-      const frame = r => [[r.x, r.y], [r.X, r.y], [r.X, r.Y], [r.x, r.Y], [r.x, r.y]];
-      for (const [, m] of me.s.marks(p)) {
-        const c = COLORS[num(m.c)] || COLORS[0], w = clamp(num(m.w), 0, 2);
-        if (m.p) { const q = []; for (let i = 0; i < m.p.length; i += 2) q.push([m.p[i] / 10, m.p[i + 1] / 10]); if (q.length < 2) q.push([q[0][0] + .1, q[0][1]]); m.t === 'brush' ? stroke(q, c.h, BRUSH[w], {blendMode: L.BlendMode.Multiply}) : stroke(q, c.l, PEN[w]) }
-        else for (const r of rects(m)) {
-          if (m.t === 'hl') fill({...r, x: r.x - 1, X: r.X + 1}, c.h);
-          if (m.t === 'area') { fill(r, c.h, .7); stroke(frame(r), c.l, 1) }
-          if (m.t === 'ul') stroke([[r.x, r.Y + .6], [r.X, r.Y + .6]], c.l, LINE[w]);
-          if (m.t === 'st') { const y = r.y + (r.Y - r.y) * .56; stroke([[r.x, y], [r.X, y]], c.l, LINE[w]) }
-          if (m.t === 'bx') stroke(frame({x: r.x - 2, y: r.y - .5, X: r.X + 2, Y: r.Y + .5}), c.l, LINE[w]);
-          if (m.t === 'sq') { const q = []; for (let x = r.x; x <= r.X; x += .75) q.push([x, r.Y + 1.2 + Math.sin((x - r.x) / 3 * Math.PI) * 1.3]); stroke(q, c.l, LINE[w] * .8) }
-        }
-        if (m.n) { const b = bounds(m), [x, y] = at(m.t === 'note' ? b.x : b.X + 1, m.t === 'note' ? b.y : b.y - 5), k = rgb(c.h); pg.node.addAnnot(doc.context.register(doc.context.obj({Type: 'Annot', Subtype: 'Text', Rect: [x, y - 20, x + 20, y], Contents: L.PDFHexString.fromText(m.n), Name: 'Comment', C: [k.red, k.green, k.blue], F: 4}))) }
-      }
-    }
-    const data = new Blob([await doc.save()], {type: 'application/pdf'});
+    const data = new Blob([await markedPdf(me)], {type: 'application/pdf'});
     $('toast').hidden = true;
     await downloads.save({filename: me.d.name.replace(/[\\/:*?"<>|#&]+/g, ' ').trim() + ' - marked.pdf', data});
   } catch (e) { $('toast').hidden = true; if (e?.code !== 'declined') toast(/encrypt/i.test(e?.message || '') ? 'This PDF is protected against editing, so a marked copy cannot be made.' : 'The copy could not be saved here. Try again, or use a laptop browser.', 6000) }
