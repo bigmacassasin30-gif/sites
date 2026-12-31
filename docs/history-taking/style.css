@@ -113,3 +113,4 @@ dialog h2{font-size:24px;line-height:1.1;margin-bottom:14px}dialog h3{font-size:
 /* working together */
 #mate{font-size:15px;color:var(--soft);padding-top:6px;padding-bottom:6px;line-height:1.25}#mate.rf{color:var(--red)}
 .clash{grid-column:1/-1;margin-top:16px;padding:14px;border:2px solid var(--red);border-radius:10px;overflow-wrap:anywhere}.clash .seg{margin-top:10px}
+.filled{grid-column:1/-1;margin:12px 0 0;color:var(--soft);font-size:16px;line-height:1.35;overflow-wrap:anywhere}
