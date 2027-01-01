@@ -11,21 +11,8 @@
   const PALE = 228;       // second look for tables drawn with pale grey lines
 
   /* ---------- step 1: read one page ---------- */
-  async function readPage(page, pdfjs) {
-    const vp = page.getViewport({ scale: 1 });
-    const W = vp.width, H = vp.height;
-    const s = Math.min(S, 3400 / Math.max(W, H));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(W * s); canvas.height = Math.round(H * s);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: s }) }).promise;
-    const tc = await page.getTextContent();
-    const cw = canvas.width, ch = canvas.height;
-    const px = ctx.getImageData(0, 0, cw, ch).data;
-    const lum = new Uint8Array(cw * ch);
-    for (let i = 0, j = 0; j < lum.length; i += 4, j++) lum[j] = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8;
-
+  /* the text that can really be seen on a page, one entry per run */
+  function wordsOf(page, tc, vp, px, cw, ch, s, pdfjs) {
     const items = [];
     for (const it of tc.items) {
       if (!it.str || !it.str.trim()) continue;
@@ -41,6 +28,31 @@
       if (l && l.bold === bold && Math.abs(l.b - o.b) < 0.6 && Math.abs(l.h - o.h) < 0.6 && o.x - l.x - l.w < o.h * 0.17 && o.x - l.x - l.w > -o.h * 0.2) { l.s += o.s; l.w = o.x + o.w - l.x; continue; }
       items.push(o);
     }
+    return items;
+  }
+  /* the same, from a page that is already drawn on a canvas: used for selecting and highlighting */
+  async function words(page, pdfjs, drawn) {
+    const vp = page.getViewport({ scale: 1 }), s = Math.min(S, drawn.width / vp.width), c = document.createElement('canvas'); c.width = Math.round(vp.width * s); c.height = Math.round(vp.height * s);
+    const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(drawn, 0, 0, c.width, c.height); const px = x.getImageData(0, 0, c.width, c.height).data;
+    const out = wordsOf(page, await page.getTextContent(), vp, px, c.width, c.height, s, pdfjs); c.width = 0; return out.map(o => ({ s: o.s, x: o.x, b: o.b, w: o.w, h: o.h }));
+  }
+
+  async function readPage(page, pdfjs) {
+    const vp = page.getViewport({ scale: 1 });
+    const W = vp.width, H = vp.height;
+    const s = Math.min(S, 3400 / Math.max(W, H));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(W * s); canvas.height = Math.round(H * s);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: s }) }).promise;
+    const tc = await page.getTextContent();
+    const cw = canvas.width, ch = canvas.height;
+    const px = ctx.getImageData(0, 0, cw, ch).data;
+    const lum = new Uint8Array(cw * ch);
+    for (let i = 0, j = 0; j < lum.length; i += 4, j++) lum[j] = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8;
+
+    const items = wordsOf(page, tc, vp, px, cw, ch, s, pdfjs);
 
     // text on a coloured bar that runs across the page: lecture titles and year bars
     for (const o of items) {
@@ -563,5 +575,5 @@
     return out;
   }
 
-  root.Detect = { VERSION, readPage, findAnswers, outline, _t: { layoutsOf, shape, rowsOf, LETTER, fromLetters, guess, pale } };
+  root.Detect = { VERSION, words, readPage, findAnswers, outline, _t: { layoutsOf, shape, rowsOf, LETTER, fromLetters, guess, pale } };
 })(typeof window !== 'undefined' ? window : globalThis);

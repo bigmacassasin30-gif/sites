@@ -243,7 +243,7 @@ function tens(an) {
   return out.length > 1 ? out : [];
 }
 
-function refreshPage(k) { const a = k.indexOf('_a_'); if (a > 0) { const f = S.files.find(f => f.id === k.slice(0, a)); if (f) redraw(f, k.slice(a + 3)); drawNotes(); return; } const g = S.flat.find(g => okey(g) === k); if (g && g.near) covers(g); checks(); }
+function refreshPage(k) { const h = k.indexOf('_h_'); if (h > 0) { const g = S.flat.find(g => hkey(g) === k); if (g && g.near) words(g); return; } const a = k.indexOf('_a_'); if (a > 0) { const f = S.files.find(f => f.id === k.slice(0, a)); if (f) redraw(f, k.slice(a + 3)); drawNotes(); return; } const g = S.flat.find(g => okey(g) === k); if (g && g.near) covers(g); checks(); }
 
 /* covers go in before the picture of the page, so an answer never flashes */
 function draw(g) { covers(g); paint(g); }
@@ -257,20 +257,21 @@ async function paint(g) {
     const t = g.task = p.render({ canvasContext: c.getContext('2d', { alpha: false }), viewport: v }); await t.promise; if (g.task === t) g.task = null;
     if (!g.near || g.turn !== turn) { c.width = 0; return; }
     if (g.cv) { g.cv.remove(); g.cv.width = 0; } g.cv = c; g.at = sc; g.e.prepend(c);
+    if (!texts.has(okey(g))) { const w = await Detect.words(p, pdfjsLib, c); texts.set(okey(g), w); if (g.near) words(g); }
   } catch (e) { if (e && e.name === 'RenderingCancelledException') return; if (g.near && g.turn === turn && !g.cv) { const w = el('div', 'wait', 'This page could not be drawn.'); g.e.append(w); } }
 }
 
 function covers(g) {
-  for (const n of [...g.e.children]) if (n !== g.cv) n.remove();
+  for (const n of [...g.e.children]) if (n !== g.cv) n.remove(); g.hid = []; g.tl = null;
   if (!g.f.an) { g.e.append(el('div', 'wait', g.f.state === 'bad' ? g.f.error : 'Covering the answers on this page')); return; }
   const L = el('div', 'layer'), C = coversOf(g), rows = new Map(); L._g = g;
   C.forEach((c, i) => {
     const fix = !S.edit && noteOf(g.f, c.item), mine = fix && !S.orig.has(rkey(g, c.item)), home = fix && homeOf(g.f, c.item);
     let on = S.shown.has(rkey(g, c.item)) && !S.edit; const name = nice(labelOf(g, c.item)), open = on;
     if (c.kind === 'ans' || !rows.has(c.item)) { const r = rows.get(c.item); if (!r || r.clue) rows.set(c.item, c.kind === 'clue' ? { y: c.qy || c.y, b: (c.qy || c.y) + 30, clue: true, name } : { y: c.y, b: c.y + c.h, name }); else { r.y = Math.min(r.y, c.y); r.b = Math.max(r.b, c.y + c.h); } }
-    if (on && mine) { if (c.kind === 'ans' && home.c === c) { L.append(card(g, c.item, fix, home, name)); return; } on = false; }      // the corrected answer shows, the printed one stays covered
+    if (on && mine) { if (c.kind === 'ans' && home.c === c) { g.hid.push(c); L.append(card(g, c.item, fix, home, name)); return; } on = false; }      // the corrected answer shows, the printed one stays covered
     if (on) { if (c.kind === 'ans') { const s = el('div', 'shown'); place(s, c, g); L.append(s); } return; }
-    const clue = c.kind === 'clue' && c.text, b = el(clue && !S.edit ? 'div' : 'button', 'cv' + (clue ? ' clue' : '')); place(b, clue || S.edit ? c : { ...c, y: c.y - 0.7, h: c.h + 1.4 }, g); if (open && !clue) b.dataset.act = 'orig';
+    g.hid.push(c); const clue = c.kind === 'clue' && c.text, b = el(clue && !S.edit ? 'div' : 'button', 'cv' + (clue ? ' clue' : '')); place(b, clue || S.edit ? c : { ...c, y: c.y - 0.7, h: c.h + 1.4 }, g); if (open && !clue) b.dataset.act = 'orig';
     if (clue) b.append(plain(c)); else { b.append(el('span', '', open ? 'Printed answer, covered' : name ? 'Reveal answer ' + name : 'Reveal answer')); }
     if (b.tagName === 'BUTTON') { b.type = 'button'; b.setAttribute('aria-label', S.edit ? `Cover for question ${name}` : `Reveal answer${name ? ' to question ' + name : ''}`); }
     b.dataset.i = i; if (S.edit && S.sel && S.sel.g === g && S.sel.i === i) { b.classList.add('sel'); handles(b); }
@@ -285,7 +286,7 @@ function covers(g) {
     }
     margin(g, L, rows);
   }
-  g.e.append(L);
+  g.e.append(L); words(g);
   if (veiled(g) && !S.edit) {
     const v = el('div', 'veil'); v.append(el('p', '', flagsOf(g)[0] || 'This page needs a check.')); const b = el('button', '', 'Show this page'); b.type = 'button'; b.onclick = () => { S.shown.add('veil:' + okey(g)); covers(g); count(); }; v.append(b); g.e.append(v);
   }
@@ -321,18 +322,130 @@ function margin(g, L, rows) {
   });
 }
 function toggle(g, item) {
-  const k = rkey(g, item); S.orig.delete(k); if (S.shown.has(k)) S.shown.delete(k); else S.shown.add(k);
+  const k = rkey(g, item); S.last = k; S.orig.delete(k); if (S.shown.has(k)) S.shown.delete(k); else S.shown.add(k);
   for (const q of S.flat) if (q.f === g.f && q.near && (coversOf(q).some(c => c.item === item) || (homeOf(g.f, item) || {}).p === q.p)) covers(q); count();
 }
-function hideAll() { S.shown.clear(); S.orig.clear(); if (!$('fixer').hidden) closeFixer(); for (const g of S.flat) if (g.near) covers(g); count(); toast('All answers are hidden.'); }
+function hideAll() { S.last = null; S.shown.clear(); S.orig.clear(); if (!$('fixer').hidden) closeFixer(); for (const g of S.flat) if (g.near) covers(g); count(); toast('All answers are hidden.'); }
 function count() { const n = [...S.shown].length; $('bHide').textContent = n ? `Hide all answers (${n})` : 'Hide all answers'; }
 
 pagesEl.addEventListener('click', e => {
-  if (S.edit) return; const b = e.target.closest('.tog,.cv,.fixed button'); if (!b) return; const g = b.closest('.layer')._g;
+  if (S.edit) return; const b = e.target.closest('.tog,.cv,.fixed button'); if (!b) return tapped(e); const g = b.closest('.layer')._g;
   if (b.dataset.act) { const it = b.dataset.item || coversOf(g)[b.dataset.i].item, k = rkey(g, it); if (b.dataset.act === 'edit') return openFixer(g.f, it); if (b.dataset.act === 'orig') S.orig.add(k); else S.orig.delete(k); redraw(g.f, it); return; }
   const item = b.dataset.item || coversOf(g)[b.dataset.i].item; if (b.classList.contains('clue')) return; toggle(g, item);
   const t = b.closest('.pg') || g.e, f = [...g.e.querySelectorAll('.tog')].find(x => x.dataset.item === item); if (f && t) f.focus({ preventScroll: true });
 });
+
+/* ---------- selecting and highlighting, one box at a time ----------
+   Real text lies invisibly over the page, grouped by box. Text under a closed cover is left out, so it can be neither selected nor copied.
+   Highlights are kept per page as "file_h_page" -> {marks: [{c, r: [[x, y, w, h]], s}], t}, in PDF points. */
+const texts = new Map(), hkey = g => g.f.id + '_h_' + g.p, INKS = [['yellow', '#ffe45c'], ['green', '#a6ec8e'], ['blue', '#9fd8ff'], ['pink', '#ffb3d1']];
+const ruler = document.createElement('canvas').getContext('2d'); ruler.font = '100px Arial, Helvetica, sans-serif'; const wide = t => ruler.measureText(t).width || 1;
+const lap = (a, b) => { const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y); return w > 0 && h > 0 ? w * h / (a.w * a.h || 1) : 0; };
+const has = (c, x, y) => x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
+/* which box a point is in: an answer area, the question beside it, or the stretch of page between two answers */
+function boxAt(C, x, y) {
+  let i = C.findIndex(c => c.kind === 'ans' && has(c, x, y)); if (i >= 0) return 'a' + i;
+  let best = 1e9; C.forEach((c, k) => { if (c.kind !== 'ans' || c.h < 30 || y < c.y - 1 || y > c.y + c.h + 1) return; const d = x < c.x ? c.x - x : x - c.x - c.w; if (d < best) { best = d; i = k; } }); if (i >= 0) return (x < C[i].x ? 'l' : 'r') + i;
+  const tops = new Set(); for (const c of C) if (x > c.x - 60 && x < c.x + c.w + 60) { const t = c.kind === 'clue' ? (c.qy || c.y) - 3 : c.y + c.h; if (t <= y) tops.add(Math.round(t)); } return 'p' + tops.size;
+}
+function words(g) {
+  if (g.tl) { g.tl.remove(); g.tl = null; } for (const n of g.e.querySelectorAll('.hl')) n.remove(); g.runs = [];
+  const W = texts.get(okey(g)), L = g.e.querySelector('.layer'); if (!W || !L || S.edit || veiled(g)) return;
+  const C = coversOf(g), box = new Map(), tl = el('div', 'tl');
+  const put = o => {
+    const k = boxAt(C, o.x + o.w / 2, o.b - o.h * 0.35); if (!box.has(k)) { const d = el('div', 'bx'); d.dataset.box = k; box.set(k, { d, last: null }); tl.append(d); } const B = box.get(k);
+    const t = el('span', '', o.s); t.style.left = pc(o.x / g.w); t.style.top = pc((o.b - o.h * 0.95) / g.h); t.style.setProperty('--h', o.h); t.style.transform = `scaleX(${(o.w / (wide(o.s) * o.h / 100)).toFixed(4)})`; B.d.append(t); g.runs.push({ ...o, k, n: t.firstChild });
+  };
+  for (const o of W) { const a = { x: o.x, y: o.b - o.h * 0.8, w: o.w, h: o.h }; if (!g.hid.some(c => lap(a, c) > 0.12)) put(o); }
+  for (const c of g.hid) if (c.kind === 'clue' && c.text) for (const t of c.text) if (t.s.trim()) put({ s: t.s, x: c.x + t.x, b: c.y + t.y, h: t.h, w: t.w || wide(t.s) * t.h / 100 });      // a marked choice, in the plain words that show
+  g.tl = tl; L.append(tl); inks(g);
+}
+const marksOf = g => (S.over.get(hkey(g)) || {}).marks || [];
+const seenMark = (g, r) => !g.hid.some(c => c.kind === 'ans' && lap({ x: r[0], y: r[1], w: r[2], h: r[3] }, c) > 0.12);
+function inks(g) {
+  for (const n of g.e.querySelectorAll('.hl')) n.remove(); const M = marksOf(g); if (!M.length) return; const h = el('div', 'hl');
+  for (const m of M) for (const r of m.r) if (seenMark(g, r)) { const i = el('i'); i.style.background = (INKS.find(k => k[0] === m.c) || INKS[0])[1]; place(i, { x: r[0], y: r[1], w: r[2], h: r[3] }, g); h.append(i); } g.e.append(h);
+}
+/* the letter nearest to a point, within one box */
+function near(g, k, x, y) {
+  let best = null, d = 1e9; for (const o of g.runs) { if (o.k !== k) continue; const dy = Math.max(0, o.b - o.h - y, y - o.b - o.h * 0.25), dx = Math.max(0, o.x - x, x - o.x - o.w), v = dy * 40 + dx; if (v < d) { d = v; best = o; } } if (!best) return null;
+  const all = wide(best.s), want = (x - best.x) / best.w; let i = 0, gap = 1e9; for (let q = 0; q <= best.s.length; q++) { const e = Math.abs(wide0(best.s.slice(0, q)) / all - want); if (e < gap) { gap = e; i = q; } } return { o: best, i, d };
+}
+const wide0 = t => t ? ruler.measureText(t).width : 0;
+/* what is selected now: lines in PDF points, and the words */
+function picked() {
+  const s = getSelection(); if (!s.rangeCount || s.isCollapsed) return null; const R = s.getRangeAt(0), of = n => n && (n.nodeType === 3 ? n.parentElement : n).closest('.bx');
+  const bx = of(s.anchorNode) || of(R.startContainer) || of(R.endContainer), pg = bx && bx.closest('.pg'); if (!pg) return null; const g = pg._g, out = []; let text = '', last = null;
+  for (const o of g.runs) {
+    if (o.k !== bx.dataset.box || !R.intersectsNode(o.n)) continue; const a = R.startContainer === o.n ? R.startOffset : 0, b = R.endContainer === o.n ? R.endOffset : o.s.length, t = o.s.slice(a, b); if (!t.trim()) { if (t && text) text += ' '; continue; }
+    const all = wide(o.s), x = o.x + o.w * wide0(o.s.slice(0, a)) / all, e = o.x + o.w * wide0(o.s.slice(0, b)) / all, y = o.b - o.h * 0.9, h = o.h * 1.16, same = last && Math.abs(last.b - o.b) < o.h * 0.5 && x - (last.r[0] + last.r[2]) < o.h * 1.5 && x > last.r[0] - 1;
+    if (same) { const gap = x - last.r[0] - last.r[2]; if (gap > o.h * 0.12 && !/\s$/.test(text)) text += ' '; last.r[2] = Math.max(last.r[2], e - last.r[0]); } else { if (text) text = text.trimEnd() + '\n'; last = { b: o.b, r: [x, y, e - x, h] }; out.push(last.r); } text += t;
+  }
+  return out.length ? { g, r: out.map(r => r.map(n => +n.toFixed(1))), s: text.trim() } : null;
+}
+document.addEventListener('copy', e => { if (e.target.matches && e.target.matches('input,textarea')) return; const p = picked(); if (p) { e.clipboardData.setData('text/plain', p.s); e.preventDefault(); } });
+/* take the given lines out of the marks already there */
+function cut(M, lines) {
+  return M.map(m => ({ ...m, r: m.r.flatMap(r => { let parts = [r]; for (const q of lines) parts = parts.flatMap(p => { const v = Math.min(p[1] + p[3], q[1] + q[3]) - Math.max(p[1], q[1]); if (v < Math.min(p[3], q[3]) * 0.5 || q[0] >= p[0] + p[2] || q[0] + q[2] <= p[0]) return [p]; return [[p[0], p[1], q[0] - p[0], p[3]], [q[0] + q[2], p[1], p[0] + p[2] - q[0] - q[2], p[3]]].filter(z => z[2] > 1); }); return parts.map(p => p.map(n => +n.toFixed(1))); }) })).filter(m => m.r.length);
+}
+function setMarks(g, M, text) { const was = marksOf(g); keep(hkey(g), M.length ? { marks: M } : null); if (g.near) inks(g); if (text) toast(text, () => { keep(hkey(g), was.length ? { marks: was } : null); if (g.near) inks(g); }); }
+/* the colours, under the selected words or a highlight that was tapped */
+let pop = null, selT, drag = false; const unpop = () => { if (pop) pop.e.remove(); pop = null; };
+function popup(g, lines, text, mark) {
+  unpop(); const e = el('div', 'pop'), M = marksOf(g), clear = () => { getSelection().removeAllRanges(); unpop(); }; e.setAttribute('role', 'toolbar'); e.setAttribute('aria-label', 'Highlight');
+  for (const [n, c] of INKS) { const b = el('button'); b.type = 'button'; b.title = b.ariaLabel = (mark ? 'Change to ' : 'Highlight in ') + n; b.style.setProperty('--c', c); if (mark) b.setAttribute('aria-pressed', mark.c === n); b.onclick = () => { setMarks(g, mark ? M.map(m => m === mark ? { ...m, c: n } : m) : [...cut(M, lines), { c: n, r: lines, s: text.slice(0, 2000) }]); clear(); }; e.append(b); }
+  if (mark || JSON.stringify(cut(M, lines)) !== JSON.stringify(cut(M, []))) { const b = el('button', 'rm', 'Remove'); b.type = 'button'; b.onclick = () => { setMarks(g, mark ? M.filter(m => m !== mark) : cut(M, lines), 'Highlight removed.'); clear(); }; e.append(b); }
+  e.onmousedown = v => v.preventDefault(); g.e.append(e); const a = lines[0], z = lines[lines.length - 1], R = g.e.getBoundingClientRect(), V = stage.getBoundingClientRect(), w = e.offsetWidth, h = e.offsetHeight; let y = (z[1] + z[3]) * S.z + 10; if (R.top + y + h > V.bottom - 6) y = Math.max(V.top - R.top + 6, a[1] * S.z - h - 10);
+  e.style.left = Math.max(4, Math.min(g.w * S.z - w - 4, (z[0] + z[2] / 2) * S.z - w / 2)) + 'px'; e.style.top = y + 'px'; pop = { e, mark };
+}
+function offer() { const p = picked(); if (p) popup(p.g, p.r, p.s); else if (pop && !pop.mark) unpop(); }
+document.addEventListener('selectionchange', () => { clearTimeout(selT); if (!drag) selT = setTimeout(offer, 350); });
+
+/* a mouse or pencil selects here by position, so it stays in the box it started in; a finger uses the long press of the device */
+let press = null, wait = 0, tap0 = null;
+const spot = (g, e) => { const r = g.e.getBoundingClientRect(); return [(e.clientX - r.left) / S.z, (e.clientY - r.top) / S.z]; };
+const free = e => !S.edit && e.target.closest('.pg') && !e.target.closest('button,.pop,.fixed,.veil,.wait');
+pagesEl.addEventListener('mousedown', e => { if (e.button === 0 && free(e)) { e.preventDefault(); if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); } });
+pagesEl.addEventListener('touchstart', e => { if (e.touches.length === 1 && e.touches[0].touchType === 'stylus' && free(e)) e.preventDefault(); }, { passive: false });
+pagesEl.addEventListener('pointerdown', e => {
+  if (e.target.closest('.pop')) return; press = null; const had = !!pop || !getSelection().isCollapsed; if (!S.edit && e.target.closest('.fixed') && !e.target.closest('button')) { press = { had }; unpop(); return; } if (e.button > 0 || !free(e)) return unpop();
+  const g = e.target.closest('.pg')._g, [x, y] = spot(g, e), k = boxAt(coversOf(g), x, y); unpop(); press = { had, g, x, y };
+  if (e.pointerType === 'touch') { pagesEl.classList.add('lock'); for (const b of pagesEl.querySelectorAll('.bx.me')) b.classList.remove('me'); if (g.tl) for (const b of g.tl.children) b.classList.toggle('me', b.dataset.box === k); return; }
+  pagesEl.classList.remove('lock'); getSelection().removeAllRanges(); const a = g.runs && near(g, k, x, y), id = e.pointerId, from = [e.clientX, e.clientY]; press.mouse = true;
+  const move = v => { if (v.pointerId !== id || !a || !g.tl) return; if (!drag && Math.hypot(v.clientX - from[0], v.clientY - from[1]) < 4) return; drag = true; const b = near(g, k, ...spot(g, v)); if (b) getSelection().setBaseAndExtent(a.o.n, a.i, b.o.n, b.i); };
+  const up = v => {
+    if (v.pointerId !== id) return; for (const [n, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) removeEventListener(n, f); if (drag) { drag = false; tap0 = null; offer(); return; } if (v.type === 'pointercancel') return;
+    const t = Date.now(); if (tap0 && t - tap0.t < 350 && Math.hypot(v.clientX - tap0.x, v.clientY - tap0.y) < 6) {      // twice: the word
+      clearTimeout(wait); tap0 = null; if (!a || a.d > 4 || !g.tl) return; const s = a.o.s; let i = Math.min(a.i, s.length - 1), j = i; if (/\s/.test(s[i]) && i) j = --i; while (i > 0 && /\S/.test(s[i - 1])) i--; while (j < s.length && /\S/.test(s[j])) j++; getSelection().setBaseAndExtent(a.o.n, i, a.o.n, j); offer(); return;
+    }
+    tap0 = { t, x: v.clientX, y: v.clientY }; clearTimeout(wait); if (!had) { if (a && a.d < 4) wait = setTimeout(() => tapAt(g, x, y), 260); else tapAt(g, x, y); }
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+});
+/* a tap in an open box closes it again; on a highlight it offers the colours */
+function tapAt(g, x, y) {
+  if (!g.near || S.edit) return; for (const m of [...marksOf(g)].reverse()) { const r = m.r.find(r => has({ x: r[0] - 1, y: r[1] - 1, w: r[2] + 2, h: r[3] + 2 }, x, y) && seenMark(g, r)); if (r) return popup(g, [r], '', m); }
+  const c = coversOf(g).find(c => c.kind === 'ans' && has(c, x, y) && !g.hid.includes(c)); if (c && S.shown.has(rkey(g, c.item))) toggle(g, c.item);
+}
+function tapped(e) {
+  const p = press; press = null; if (!p || p.mouse || p.had || !getSelection().isCollapsed) return; const f = e.target.closest('.fixed');
+  if (f) toggle(f.closest('.layer')._g, f.dataset.item); else if (p.g) tapAt(p.g, p.x, p.y);
+}
+
+/* ---------- Enter opens the next box ---------- */
+function inOrder(f) {
+  const m = new Map(); if (!f || !f.an) return []; (f.pages || []).forEach((_, p) => { const g = { f, p }; for (const c of coversOf(g)) { const y = c.kind === 'clue' ? c.qy || c.y : c.y, o = m.get(c.item); if (!o) m.set(c.item, { item: c.item, p, y, b: c.y + c.h, x: c.x }); else if (o.p === p) { o.y = Math.min(o.y, y); o.b = Math.max(o.b, c.y + c.h); } } for (const k of spotsOn(g)) if (noteOf(f, k)) { const c = homeOf(f, k).c; m.set(k, { item: k, p, y: c.y, b: c.y + c.h, x: c.x }); } });
+  return [...m.values()].sort((a, b) => a.p - b.p || a.y - b.y || a.x - b.x);
+}
+function openNext() {
+  const f = S.files.find(f => f.id === S.tab), A = inOrder(f); if (!A.length) return; const V = stage.getBoundingClientRect(), pageOf = o => S.flat.find(g => g.p === o.p), top = o => pageOf(o).e.getBoundingClientRect().top - V.top + o.y * S.z, end = o => top(o) + (o.b - o.y) * S.z;
+  let i = A.findIndex(o => f.id + ':' + o.item === S.last); if (i >= 0 && (end(A[i]) < 0 || top(A[i]) > V.height)) i = -1;      // scrolled away: go on from what is on the screen
+  i = i >= 0 ? i + 1 : A.findIndex(o => top(o) > -12); while (i >= 0 && i < A.length && S.shown.has(f.id + ':' + A[i].item)) i++; if (i < 0 || i >= A.length) return toast('No more closed answers after this one.');
+  const o = A[i], g = pageOf(o), n = A[i + 1], t = top(o), closed = veiled(g), shut = closed && t > -12 && t < V.height - 60;
+  if (shut) { S.shown.add('veil:' + okey(g)); covers(g); count(); return toast('Page shown. Press Enter again to open the answer.'); }
+  if (!closed) toggle(g, o.item); else toast('This page needs a check. Press Enter again to show it.');
+  if (t < 0 || end(o) > V.height || (n && n.p === o.p && end(n) > V.height && t > 24)) stage.scrollBy({ top: t - 12, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
 
 /* ---------- the correction editor: saves while you type ---------- */
 let fx = null, fxT;
@@ -444,7 +557,8 @@ stage.addEventListener('touchend', e => { if (e.touches.length < 2) pinch = null
 for (const n of ['gesturestart', 'gesturechange']) document.addEventListener(n, e => e.preventDefault());
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey || !S.flat.length) return; const k = e.key;
-  if (k === 'Escape') { if (S.edit) setEdit(false); else $('drawer').hidden = true; }
+  if (k === 'Enter') { const t = e.target.closest('button,#saver,#fixer'); if (S.edit || t && (t.matches('#saver *,#fixer *') || t.matches(':focus-visible') && (!t.matches('.tog') || t.dataset.act))) return; e.preventDefault(); if (!e.repeat) openNext(); return; }
+  if (k === 'Escape') { if (pop) { getSelection().removeAllRanges(); unpop(); } else if (S.edit) setEdit(false); else $('drawer').hidden = true; }
   else if (S.edit && S.sel && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); $('eDel').click(); }
   else if (k === 'ArrowRight' || k === 'PageDown') { e.preventDefault(); page(S.cur + 1); } else if (k === 'ArrowLeft' || k === 'PageUp') { e.preventDefault(); page(S.cur - 1); }
   else if (k === '+' || k === '=') zoomBy(1.2); else if (k === '-') zoomBy(1 / 1.2); else if (k === '0') $('bFit').click(); else if (k === 'h' || k === 'H') hideAll();
