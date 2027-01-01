@@ -4,7 +4,7 @@
    All coordinates are PDF points from the top left of the page, so covers never depend on zoom. */
 (function (root) {
   'use strict';
-  const VERSION = 12;
+  const VERSION = 13;
   let OLD = false;        // true while the version 11 rules run, see findAnswers()
   const S = 2;            // pixels per point while reading
   const DARK = 165;       // a ruled line is darker than this
@@ -289,7 +289,7 @@
     const right = Math.min(p.w, Math.max(g.R, ...ans.map(i => i.x + i.w + 1.5)));
     const ql = textLines(q), at = ans.map(i => i.s).join(' ').trim();
     const h = heads.find(h => h.own) || heads.find(h => h.first) || (letters.length ? heads[0] : null);
-    const r = { y0, y1, x: g.a0 + 0.8, y: zy0 + 0.6, r: right, b: zy1 - 0.6, num: h ? h.n : null, letter: letters.length > 0, ql, at, ink: at.length > 0 || (g.side === 'right' ? hasInk(p, g.xr + 2, zy0, right - 2, zy1) : hasInk(p, g.a0 + 2, zy0, g.xl - 2, zy1)) };
+    const r = { y0, y1, x: g.a0 + 0.8, y: zy0 + 0.6, r: right, b: zy1 - 0.6, num: h ? h.n : null, letter: letters.length > 0, printed: [...letters].sort((a, b) => a.b - b.b || a.x - b.x).map(i => i.s.replace(/[\s()\[\].,:*?]+/g, '')).join(' ').trim(), ql, at, ink: at.length > 0 || (g.side === 'right' ? hasInk(p, g.xr + 2, zy0, right - 2, zy1) : hasInk(p, g.a0 + 2, zy0, g.xl - 2, zy1)) };
     const label = /^((answers?|key|correct|rationales?|explanations?|ratio|page|no\.?|item|&|and|\/|:)\s*)+$/i;
     if (!r.letter && r.num === null && !q.length && y1 - y0 < 26 && ans.length && ans.every(i => dist(i.bg, [255, 255, 255]) > 40)) r.head = true;
     if (!r.letter && (label.test(at) || (at && /^[\d\s–.-]+$/.test(at) && r.num === null))) r.head = true;
@@ -371,7 +371,7 @@
       if (!best && !(at[key] || []).length && was.items[key] && !used.has(key) && was.items[key].num === now.items[key].num) best = key;
       if (best) used.add(best); map[key] = best || 'r' + (++n);
     }
-    const items = {}; for (const k in now.items) items[map[k]] = now.items[k]; for (const p of now.pages) for (const c of p.covers) c.item = map[c.item];
+    const items = {}; for (const k in now.items) { items[map[k]] = now.items[k]; if (at[k]) delete now.items[k].spot; } for (const p of now.pages) for (const c of p.covers) c.item = map[c.item];
     return { version: VERSION, pages: now.pages, items };
   }
   function search(pages) {
@@ -405,6 +405,7 @@
             const ql = textLines(p.items.filter(i => mid(i) > c.q && mid(i) < c.l && midY(i) > y0 && midY(i) < y1)), m = ql.length && ql[0].s.match(/^(\d{1,3})\s*[.)]/);
             const key = !m && !a.some(i => CELL.test(i.s)) && cellKey ? cellKey : newItem(pi, m ? +m[1] : null); cellKey = key;
             o.covers.push({ x: c.l + 0.8, y: y0 + 0.6, w: c.r - c.l - 1.6, h: y1 - y0 - 1.2, item: key, kind: 'ans' });
+            { const t = a.map(i => i.s).join(' ').match(/\b(?:answer|ans)\s*[:.\-]\s*\(?([A-F])\b/i); if (t && !items[key].printed) items[key].printed = t[1].toUpperCase(); }
             for (const z of clues(p, ql, y1)) o.covers.push({ ...z, item: key, qy: y0 + 2 });
           }
           zones[pi] = (zones[pi] || []).concat(c.ys);
@@ -439,6 +440,8 @@
           key = newItem(pi, r.num, flag);
         }
         if (r.ink) o.covers.push({ x: r.x, y: r.y, w: r.r - r.x, h: r.b - r.y, item: key, kind: 'ans' });
+        else if (r.num !== null && !items[key].spot && r.b - r.y > 12) items[key].spot = { p: pi, x: +r.x.toFixed(2), y: +r.y.toFixed(2), w: +(r.r - r.x).toFixed(2), h: +(r.b - r.y).toFixed(2) };      // the answer cell is empty
+        if (r.printed && !items[key].printed) items[key].printed = r.printed;
         for (const c of clues(p, r.ql, r.y1)) o.covers.push({ ...c, item: key, qy: r.y0 + 2 });
         first = false; const same = last && last.key === key ? last.group : null;
         last = { key, row: r, page: pi, group: { num: r.num !== null ? r.num : same ? same.num : items[key].num, letter: r.letter || !!(same && same.letter) } };
@@ -491,7 +494,9 @@
     for (const c of cols) {
       const L = c.lines; let q = null;
       const close = (y) => { if (st.open && st.y0 !== null && y - st.y0 > 4) { if (st.mode === 'key' && st.minX < st.x0 - 1 && st.b1 > st.y0 && y - st.b1 > 3) { o.covers.push({ x: st.minX - 3, y: st.b1, w: c.x1 - st.minX + 3, h: y - st.b1, item: st.key, kind: 'ans' }); y = st.b1; } o.covers.push({ x: st.x0, y: st.y0, w: c.x1 - st.x0, h: y - st.y0, item: st.key, kind: 'ans' }); found++; } st.y0 = null; };
-      const endQ = () => { if (q) { const k = clues(p, q.lines); for (const x of k) { if (!st.key) st.key = newItem(pi, q.num); o.covers.push({ ...x, item: st.key, qy: q.y }); found++; } q = null; } };
+      const endQ = has => { if (q) { const k = clues(p, q.lines); for (const x of k) { if (!st.key) st.key = newItem(pi, q.num); o.covers.push({ ...x, item: st.key, qy: q.y }); found++; }
+        if (!OLD && !has && !st.key && q.lines.filter(l => CHOICE.test(l.s)).length >= 2) { st.key = newItem(pi, q.num); items[st.key].spot = { p: pi, x: +c.x0.toFixed(2), y: +(q.y - 2).toFixed(2), w: +(c.x1 - c.x0).toFixed(2), h: +(q.lines[q.lines.length - 1].b - q.y + 6).toFixed(2), beside: true }; }      // no answer printed
+        q = null; } };
       if (st.open && L.length) { st.y0 = L[0].y - 2; st.x0 = c.x0 - 3; }
       L.forEach((l, k) => {
         const top = l.y - 2, up = L[k - 1];
@@ -507,7 +512,7 @@
             o.flags.push('Answers sit side by side on one line here. Check that each cover matches its number.'); return;
           }
           if (m && (st.num === null || n > st.num && n <= st.num + 3)) {
-            close(top); st.num = n; st.key = link(items, pi, n, newItem); st.open = true; st.y0 = top; st.minX = 1e9; st.b1 = l.b + l.h * 0.3;
+            close(top); st.num = n; st.key = link(items, pi, n, newItem); { const t = m[2].match(/^(?:answer\s*[:.\-]?\s*)?\(?([A-F])(?![A-Za-z])/i); if (t && !items[st.key].printed) items[st.key].printed = t[1].toUpperCase(); } st.open = true; st.y0 = top; st.minX = 1e9; st.b1 = l.b + l.h * 0.3;
             const f = l.items[0], own = /^\d{1,3}\s*[.)\-:]?\s*$/.test(f.s); st.x0 = own ? f.x + f.w + 2 : f.x + f.w * (String(n).length + 1.6) / f.s.length;
           }
           else if (st.open) st.minX = Math.min(st.minX, l.x);
@@ -515,7 +520,8 @@
         }
         if (m && m[2] && (st.num === null || n === st.num + 1 || n === 1) && !(st.open && n !== st.num + 1)) { endQ(); close(top); st.open = false; st.num = n; st.key = null; asked++; q = { num: n, y: l.y, lines: [] }; return; }
         if (ANSWER.test(l.s) || INLINE.test(l.s)) {
-          if (st.open) return; if (q) endQ(); if (!st.key) st.key = newItem(pi, st.num);
+          if (st.open) return; if (q) endQ(true); if (!st.key) st.key = newItem(pi, st.num);
+          { const t = l.s.match(/\b(?:answer|ans|key)\s*(?:is)?\s*[:.\-\u2013=]\s*\(?([A-F])\b/i); if (t && !items[st.key].printed) items[st.key].printed = t[1].toUpperCase(); }
           const at = ANSWER.test(l.s) ? 0 : l.s.search(INLINE); st.open = true; st.x0 = c.x0 - 3; st.y0 = top;
           if (at > 0) { const x = l.x + (l.r - l.x) * at / l.s.length - 2; o.covers.push({ x, y: top, w: c.x1 - x, h: l.b + l.h * 0.25 - top, item: st.key, kind: 'ans' }); found++; st.y0 = L[k + 1] ? L[k + 1].y - 2 : null; }
           return;

@@ -15,6 +15,7 @@ const S = {
   files: [],                                      // {id,name,size,order,pages:[[w,h]],an:{pages,items},cloud,blob,state}
   over: new Map(),                                // corrected pages: "file_page" -> {covers, labels, ok, t}
   shown: new Set(),                               // answers now showing: "file:item"
+  orig: new Set(),                                // of those, the ones showing the printed answer instead of the corrected one
   flat: [], tab: null, at: {}, side: true,                    // the open PDF, the place kept in each, and whether the outline shows
   z: 1, fit: true, edit: false, sel: null, add: false, undo: []
 };
@@ -140,7 +141,7 @@ async function next() {
       await new Promise(r => setTimeout(r)); if (!S.files.includes(f)) return next();
     }
     const an = Detect.findAnswers(facts); an.outline = Detect.outline(facts, await bookmarks(d)); if (!an.outline.length) an.outline = tens(an); for (const p of an.pages) for (const c of p.covers) for (const k of ['x', 'y', 'w', 'h']) c[k] = +c[k].toFixed(2);
-    f.an = an; f.state = null; await saveFile(f); refreshFile(f); if (f.id === S.tab) { drawOutline(); where(); } sync.push(f);
+    f.an = an; f.state = null; await saveFile(f); refreshFile(f); if (f.id === S.tab) { drawOutline(); where(); } drawNotes(); sync.push(f);
   } catch (e) {
     f.state = 'bad'; f.error = e && e.name === 'PasswordException' ? 'This PDF needs a password. Save a copy without one, then add that.' : e && e.message === 'missing' ? 'The PDF is not on this device. Add it again.' : 'This PDF could not be opened.';
     if (f.id === S.tab) rebuild();
@@ -156,11 +157,30 @@ function work(name, part, i, n) {
 /* ---------- what is on a page ---------- */
 const okey = g => g.f.id + '_' + g.p;
 const coversOf = g => { const o = S.over.get(okey(g)); return o && o.covers ? o.covers : g.f.an ? g.f.an.pages[g.p].covers : []; };
-function labelOf(g, item) { for (const q of [g, ...S.flat.filter(x => x.f === g.f && Math.abs(x.p - g.p) === 1)]) { const o = S.over.get(okey(q)); if (o && o.labels && o.labels[item]) return o.labels[item]; } const i = g.f.an && g.f.an.items[item]; return i ? i.label : ''; }
+function labelOf(g, item) { for (const q of [g, { f: g.f, p: g.p - 1 }, { f: g.f, p: g.p + 1 }]) { const o = S.over.get(okey(q)); if (o && o.labels && o.labels[item]) return o.labels[item]; } const i = g.f.an && g.f.an.items[item]; return i ? i.label : ''; }
 const nice = l => /^p\d+-/.test(l) ? '' : l;       // unnumbered questions show no made-up number
 const rkey = (g, item) => g.f.id + ':' + item;
 const flagsOf = g => { const o = S.over.get(okey(g)); return !g.f.an || (o && o.ok) ? [] : g.f.an.pages[g.p].flags; };
 const veiled = g => { const o = S.over.get(okey(g)); return g.f.an && g.f.an.pages[g.p].veil && !(o && o.ok) && !S.shown.has('veil:' + okey(g)); };
+
+/* ---------- answers corrected or added by hand ----------
+   Kept beside the cover fixes as "file_a_question", so they are saved and synced the same way: {answer, why, num, p, t} */
+const nkey = (f, item) => f.id + '_a_' + item;
+const noteOf = (f, item) => { const o = S.over.get(nkey(f, item)); return o && (o.answer || o.why) ? o : null; };
+const printed = (f, item) => f.an && f.an.items[item] && f.an.items[item].printed || '';
+const changed = (f, item, n) => !!n.answer && !!printed(f, item) && n.answer.replace(/[\s.,/]+/g, '').toUpperCase() !== printed(f, item).replace(/[\s.,/]+/g, '').toUpperCase();
+const tagOf = (f, item, n) => changed(f, item, n) ? 'Corrected answer' : !printed(f, item) && n.answer ? 'Added answer' : n.answer && !n.why ? 'Answer confirmed' : 'My rationale';
+const answerOf = (f, item, n) => n.answer || printed(f, item);
+const notesIn = f => [...S.over].filter(([k, o]) => k.startsWith(f.id + '_a_') && (o.answer || o.why)).map(([k, o]) => ({ f, item: k.slice(f.id.length + 3), n: o }));
+/* where a question's answer belongs: its largest cover, the space beside its choices, or the empty answer cell */
+function homeOf(f, item) {
+  let best = null, clue = null; if (!f.an) return null;
+  (f.pages || []).forEach((_, p) => { const C = coversOf({ f, p }); for (const c of C) { if (c.item !== item) continue; if (c.kind === 'ans') { if (!best || c.w * c.h > best.c.w * best.c.h) best = { p, c, kind: 'ans' }; } else if (!clue) { const k = C.filter(x => x.item === item), x = Math.max(...k.map(x => x.x + x.w)), y = Math.min(...k.map(x => x.y)); clue = { p, kind: 'beside', c: { x: Math.min(...k.map(x => x.x)), y, w: x - Math.min(...k.map(x => x.x)), h: Math.max(...k.map(x => x.y + x.h)) - y } }; } } });
+  if (best || clue) return best || clue; const s = f.an.items[item] && f.an.items[item].spot; return s ? { p: s.p, c: s, kind: s.beside ? 'beside' : 'empty' } : null;
+}
+function numOf(f, item) { const h = homeOf(f, item); return nice(labelOf({ f, p: h ? h.p : 0 }, item)) || ''; }
+const spotsOn = g => Object.keys(g.f.an.items).filter(k => { const s = g.f.an.items[k].spot; return s && s.p === g.p && homeOf(g.f, k).c === s; });
+function redraw(f, item) { for (const g of S.flat) if (g.f === f && g.near && g.f.an && (coversOf(g).some(c => c.item === item) || (homeOf(f, item) || {}).p === g.p)) covers(g); }
 
 /* ---------- page list ---------- */
 let seen;
@@ -173,7 +193,7 @@ function rebuild() {
   const any = S.files.length > 0; $('empty').hidden = any; $('bar').hidden = $('tabrow').hidden = !any; tabs(); drawOutline(); if (!any) { $('drawer').hidden = true; if (S.edit) setEdit(false); }
   seen = new IntersectionObserver(es => { for (const x of es) { const g = x.target._g; g.near = x.isIntersecting; if (g.near) draw(g); else wipe(g); } }, { root: stage, rootMargin: '900px 0px' });
   if (S.fit) setZoom(fitZ()); for (const g of S.flat) seen.observe(g.e);
-  $('pageOf').textContent = 'of ' + S.flat.length; if (at) goTo(at); else stage.scrollTop = 0; checks(); where();
+  drawNotes(); $('pageOf').textContent = 'of ' + S.flat.length; if (at) goTo(at); else stage.scrollTop = 0; checks(); where();
 }
 function wipe(g) { g.near = false; if (g.task) { g.task.cancel(); g.task = null; } if (g.cv) { g.cv.width = g.cv.height = 0; g.cv = null; } g.at = 0; g.e.replaceChildren(); }
 function refreshFile(f) { for (const g of S.flat) if (g.f === f && g.near) draw(g); }
@@ -187,7 +207,7 @@ function tabs() {
 }
 function openTab(id, spot) {
   const f = S.files.find(f => f.id === id); if (!f) return; if (spot) S.at[id] = { y: 0, ...spot };
-  if (S.sel) { S.sel = null; bar(); } S.tab = id; hold = null; rebuild(); remember();
+  if (fx && fx.f.id !== id) closeFixer(); if (S.sel) { S.sel = null; bar(); } S.tab = id; hold = null; rebuild(); remember();
 }
 $('tabs').addEventListener('keydown', e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d) return; e.preventDefault(); e.stopPropagation(); const i = S.files.findIndex(f => f.id === S.tab) + d; if (S.files[i]) openTab(S.files[i].id); });
 
@@ -223,7 +243,7 @@ function tens(an) {
   return out.length > 1 ? out : [];
 }
 
-function refreshPage(k) { const g = S.flat.find(g => okey(g) === k); if (g && g.near) covers(g); checks(); }
+function refreshPage(k) { const a = k.indexOf('_a_'); if (a > 0) { const f = S.files.find(f => f.id === k.slice(0, a)); if (f) redraw(f, k.slice(a + 3)); drawNotes(); return; } const g = S.flat.find(g => okey(g) === k); if (g && g.near) covers(g); checks(); }
 
 /* covers go in before the picture of the page, so an answer never flashes */
 function draw(g) { covers(g); paint(g); }
@@ -245,21 +265,40 @@ function covers(g) {
   if (!g.f.an) { g.e.append(el('div', 'wait', g.f.state === 'bad' ? g.f.error : 'Covering the answers on this page')); return; }
   const L = el('div', 'layer'), C = coversOf(g), rows = new Map(); L._g = g;
   C.forEach((c, i) => {
-    const on = S.shown.has(rkey(g, c.item)) && !S.edit, name = nice(labelOf(g, c.item));
+    const fix = !S.edit && noteOf(g.f, c.item), mine = fix && !S.orig.has(rkey(g, c.item)), home = fix && homeOf(g.f, c.item);
+    let on = S.shown.has(rkey(g, c.item)) && !S.edit; const name = nice(labelOf(g, c.item)), open = on;
     if (c.kind === 'ans' || !rows.has(c.item)) { const r = rows.get(c.item); if (!r || r.clue) rows.set(c.item, c.kind === 'clue' ? { y: c.qy || c.y, b: (c.qy || c.y) + 30, clue: true, name } : { y: c.y, b: c.y + c.h, name }); else { r.y = Math.min(r.y, c.y); r.b = Math.max(r.b, c.y + c.h); } }
+    if (on && mine) { if (c.kind === 'ans' && home.c === c) { L.append(card(g, c.item, fix, home, name)); return; } on = false; }      // the corrected answer shows, the printed one stays covered
     if (on) { if (c.kind === 'ans') { const s = el('div', 'shown'); place(s, c, g); L.append(s); } return; }
-    const clue = c.kind === 'clue' && c.text, b = el(clue && !S.edit ? 'div' : 'button', 'cv' + (clue ? ' clue' : '')); place(b, c, g);
-    if (clue) b.append(plain(c)); else { b.append(el('span', '', name ? 'Reveal answer ' + name : 'Reveal answer')); }
+    const clue = c.kind === 'clue' && c.text, b = el(clue && !S.edit ? 'div' : 'button', 'cv' + (clue ? ' clue' : '')); place(b, clue || S.edit ? c : { ...c, y: c.y - 0.7, h: c.h + 1.4 }, g); if (open && !clue) b.dataset.act = 'orig';
+    if (clue) b.append(plain(c)); else { b.append(el('span', '', open ? 'Printed answer, covered' : name ? 'Reveal answer ' + name : 'Reveal answer')); }
     if (b.tagName === 'BUTTON') { b.type = 'button'; b.setAttribute('aria-label', S.edit ? `Cover for question ${name}` : `Reveal answer${name ? ' to question ' + name : ''}`); }
     b.dataset.i = i; if (S.edit && S.sel && S.sel.g === g && S.sel.i === i) { b.classList.add('sel'); handles(b); }
     L.append(b);
   });
-  if (!S.edit) margin(g, L, rows);
+  if (!S.edit) {
+    for (const item of new Set([...C.filter(c => c.kind !== 'ans').map(c => c.item), ...spotsOn(g)])) {
+      const h = homeOf(g.f, item), fix = noteOf(g.f, item), name = nice(labelOf(g, item)), on = S.shown.has(rkey(g, item)); if (!h || h.p !== g.p || h.kind === 'ans') continue;
+      if (!rows.has(item)) rows.set(item, { y: h.c.y, b: h.c.y + 30, name, none: !fix });
+      if (fix && on && !S.orig.has(rkey(g, item))) L.append(card(g, item, fix, h, name));
+      else if (fix && !on && h.kind === 'empty') { const b = el('button', 'cv'); b.type = 'button'; b.dataset.item = item; b.setAttribute('aria-label', 'Reveal answer to question ' + name); b.append(el('span', '', 'Reveal answer ' + name)); place(b, h.c, g); L.append(b); }
+    }
+    margin(g, L, rows);
+  }
   g.e.append(L);
   if (veiled(g) && !S.edit) {
     const v = el('div', 'veil'); v.append(el('p', '', flagsOf(g)[0] || 'This page needs a check.')); const b = el('button', '', 'Show this page'); b.type = 'button'; b.onclick = () => { S.shown.add('veil:' + okey(g)); covers(g); count(); }; v.append(b); g.e.append(v);
   }
 }
+/* the corrected answer, in the place of the printed one */
+function card(g, item, n, home, name) {
+  const b = el('div', 'fixed'), c = home.c, tag = tagOf(g.f, item, n), a = answerOf(g.f, item, n); b.dataset.item = item;
+  if (home.kind === 'beside') { const x = Math.min(c.x + c.w + 8, g.w - 190); b.classList.add('beside'); b.style.left = pc(x / g.w); b.style.width = pc((g.w - x - 8) / g.w); b.style.top = pc(c.y / g.h); b.style.minHeight = pc(c.h / g.h); }
+  else { place(b, { ...c, y: c.y - 0.7, h: c.h + 1.4 }, g); if (c.x * S.z + 230 > g.w * S.z) { b.style.left = 'auto'; b.style.right = pc((g.w - c.x - c.w) / g.w); } }
+  const top = el('div', 'hd1'); top.append(el('span', 'tag', tag)); if (home.kind !== 'empty' && (printed(g.f, item) || home.kind === 'ans' || C2(g, item))) { const o = el('button', '', 'See printed answer'); o.type = 'button'; o.dataset.act = 'orig'; o.dataset.item = item; top.append(o); }
+  b.append(top); if (a) b.append(el('p', 'a', a)); if (n.why) b.append(el('p', 'w', n.why)); return b;
+}
+const C2 = (g, item) => coversOf(g).some(c => c.item === item && c.kind === 'clue');
 const pc = n => (n * 100).toFixed(3) + '%';
 function place(e, c, g) { e.style.left = pc(c.x / g.w); e.style.top = pc(c.y / g.h); e.style.width = pc(c.w / g.w); e.style.height = pc(c.h / g.h); }
 /* a choice that was marked by colour or bold: same words in plain type, on plain paper */
@@ -276,20 +315,91 @@ function margin(g, L, rows) {
     const on = S.shown.has(rkey(g, item)), y = Math.max(r.y * S.z, low), room = (R[k + 1] ? R[k + 1][1].y * S.z : g.h * S.z) - y - 2, h = Math.max(22, Math.min(44, room, Math.max(22, (r.b - r.y) * S.z)));
     const b = el('button', 'tog' + (on ? ' on' : '') + (h < 34 ? ' slim' : '')); b.type = 'button'; b.append(document.createTextNode(on ? 'Hide' : 'Show')); if (r.name) b.append(el('small', '', r.name));
     b.style.top = pc(y / (g.h * S.z)); b.style.height = h + 'px'; b.dataset.item = item; b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', `${on ? 'Hide' : 'Show'} answer${r.name ? ' to question ' + r.name : ''}`); L.append(b); low = y + h + 2;
+    const more = (t, act, label) => { const e = el('button', 'tog more', t); e.type = 'button'; e.dataset.item = item; e.dataset.act = act; e.title = label; e.setAttribute('aria-label', label + (r.name ? ', question ' + r.name : '')); e.style.top = pc(low / (g.h * S.z)); e.style.height = '28px'; L.append(e); low += 30; };
+    if (r.none) { b.textContent = 'Add'; if (r.name) b.append(el('small', '', r.name)); b.dataset.act = 'edit'; b.removeAttribute('aria-pressed'); b.title = 'No answer is printed here. Add one.'; b.setAttribute('aria-label', 'Add an answer' + (r.name ? ' to question ' + r.name : '')); }
+    else if (on) { more('Edit', 'edit', noteOf(g.f, item) ? 'Edit my correction' : 'Correct this answer'); if (noteOf(g.f, item) && S.orig.has(rkey(g, item))) more('Mine', 'mine', 'Back to my corrected answer'); }
   });
 }
 function toggle(g, item) {
-  const k = rkey(g, item); if (S.shown.has(k)) S.shown.delete(k); else S.shown.add(k);
-  for (const q of S.flat) if (q.f === g.f && q.near && coversOf(q).some(c => c.item === item)) covers(q); count();
+  const k = rkey(g, item); S.orig.delete(k); if (S.shown.has(k)) S.shown.delete(k); else S.shown.add(k);
+  for (const q of S.flat) if (q.f === g.f && q.near && (coversOf(q).some(c => c.item === item) || (homeOf(g.f, item) || {}).p === q.p)) covers(q); count();
 }
-function hideAll() { S.shown.clear(); for (const g of S.flat) if (g.near) covers(g); count(); toast('All answers are hidden.'); }
+function hideAll() { S.shown.clear(); S.orig.clear(); if (!$('fixer').hidden) closeFixer(); for (const g of S.flat) if (g.near) covers(g); count(); toast('All answers are hidden.'); }
 function count() { const n = [...S.shown].length; $('bHide').textContent = n ? `Hide all answers (${n})` : 'Hide all answers'; }
 
 pagesEl.addEventListener('click', e => {
-  if (S.edit) return; const b = e.target.closest('.tog,.cv'); if (!b) return; const g = b.closest('.layer')._g;
+  if (S.edit) return; const b = e.target.closest('.tog,.cv,.fixed button'); if (!b) return; const g = b.closest('.layer')._g;
+  if (b.dataset.act) { const it = b.dataset.item || coversOf(g)[b.dataset.i].item, k = rkey(g, it); if (b.dataset.act === 'edit') return openFixer(g.f, it); if (b.dataset.act === 'orig') S.orig.add(k); else S.orig.delete(k); redraw(g.f, it); return; }
   const item = b.dataset.item || coversOf(g)[b.dataset.i].item; if (b.classList.contains('clue')) return; toggle(g, item);
   const t = b.closest('.pg') || g.e, f = [...g.e.querySelectorAll('.tog')].find(x => x.dataset.item === item); if (f && t) f.focus({ preventScroll: true });
 });
+
+/* ---------- the correction editor: saves while you type ---------- */
+let fx = null, fxT;
+function openFixer(f, item) {
+  if (fx) closeFixer(); const was = S.over.get(nkey(f, item)), q = numOf(f, item), pr = printed(f, item); fx = { f, item, was: was ? { ...was } : null };
+  $('fxTitle').textContent = (pr || !was && homeOf(f, item) && homeOf(f, item).kind === 'ans' ? 'Correct' : was ? 'Edit' : 'Add') + ' the answer' + (q ? ' to question ' + q : '');
+  $('fxWas').textContent = pr ? `Printed answer: ${pr}. It stays in the PDF and you can look at it any time.` : 'No answer letter is printed for this question.';
+  $('fxAns').value = was && was.answer || ''; $('fxWhy').value = was && was.why || ''; $('fxState').textContent = 'Saves as you type.'; $('fxDel').hidden = !noteOf(f, item); $('fxUndo').disabled = true; letters(); $('fixer').hidden = false; $('fixer').style.translate = ''; $('fxAns').focus({ preventScroll: true });
+  const c = document.querySelector(`.layer [data-item="${item}"]:not(.tog)`), P = $('fixer').getBoundingClientRect(); if (c && c.closest('.layer')._g.f === f) { const q = c.getBoundingClientRect(); if (q.top < P.bottom && q.bottom > P.top && q.right > P.left && q.left < P.right) $('stage').scrollTop -= P.bottom + 12 - q.top; }      // keep the answer in view
+}
+{ const h = $('fxTitle'); let from = null; h.onpointerdown = e => { const t = ($('fixer').style.translate || '0 0').split(' ').map(parseFloat); from = [e.clientX - t[0], e.clientY - (t[1] || 0)]; h.setPointerCapture(e.pointerId); }; h.onpointermove = e => { if (from) $('fixer').style.translate = `${e.clientX - from[0]}px ${e.clientY - from[1]}px`; }; h.onpointerup = h.onpointercancel = () => { from = null; }; }
+function letters() { const v = $('fxAns').value.trim().toUpperCase(); for (const b of $('fxLetters').children) b.setAttribute('aria-pressed', v === b.textContent); }
+function writeNote(f, item, answer, why) {
+  const k = nkey(f, item), h = homeOf(f, item), has = answer || why; keep(k, has ? { answer, why, num: numOf(f, item), p: h ? h.p : 0 } : null);
+  if (has) S.shown.add(f.id + ':' + item); else if (!homeOf(f, item) || homeOf(f, item).kind === 'empty') S.shown.delete(f.id + ':' + item); S.orig.delete(f.id + ':' + item); redraw(f, item); count(); drawNotes();
+}
+function saveFixer() {
+  clearTimeout(fxT); fxT = 0; if (!fx) return; const a = $('fxAns').value.trim(), w = $('fxWhy').value.trim(), o = S.over.get(nkey(fx.f, fx.item)) || {}; if (a === (o.answer || '') && w === (o.why || '')) return;
+  writeNote(fx.f, fx.item, a, w); $('fxState').textContent = a || w ? 'Saved.' : 'Empty, so the printed answer is used.'; $('fxDel').hidden = !(a || w); $('fxUndo').disabled = false;
+}
+function closeFixer() { saveFixer(); fx = null; $('fixer').hidden = true; }
+const typed = () => { $('fxState').textContent = 'Saving\u2026'; clearTimeout(fxT); fxT = setTimeout(saveFixer, 400); letters(); };
+$('fxAns').oninput = $('fxWhy').oninput = typed; $('fxLetters').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('fxAns').value = $('fxAns').value.trim().toUpperCase() === b.textContent ? '' : b.textContent; typed(); saveFixer(); };
+$('fixer').onsubmit = e => { e.preventDefault(); closeFixer(); }; $('fixer').onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); closeFixer(); } };
+$('fxUndo').onclick = () => { clearTimeout(fxT); const w = fx.was || {}; $('fxAns').value = w.answer || ''; $('fxWhy').value = w.why || ''; writeNote(fx.f, fx.item, w.answer || '', w.why || ''); letters(); $('fxState').textContent = 'Back to how it was when you opened this.'; $('fxUndo').disabled = true; $('fxDel').hidden = !noteOf(fx.f, fx.item); };
+$('fxDel').onclick = () => { const { f, item } = fx; clearTimeout(fxT); fx = null; $('fixer').hidden = true; removeNote(f, item); };
+function removeNote(f, item) { const k = nkey(f, item), was = S.over.get(k); if (!was) return; writeNote(f, item, '', ''); toast('Correction removed. The printed answer is used again.', () => { writeNote(f, item, was.answer || '', was.why || ''); toast('Correction restored.'); }); }
+addEventListener('pagehide', saveFixer); document.addEventListener('visibilitychange', () => { if (document.hidden) saveFixer(); });
+
+/* the list in the side panel never shows the answers themselves */
+function drawNotes() {
+  const here = S.files.find(f => f.id === S.tab), all = S.files.flatMap(f => notesIn(f).map(x => ({ ...x, p: (homeOf(f, x.item) || { p: x.n.p }).p, y: (homeOf(f, x.item) || { c: { y: 0 } }).c.y })).sort((a, b) => a.p - b.p || a.y - b.y)), n = here ? notesIn(here).length : 0;
+  $('noteNote').textContent = all.length ? 'Your corrections are saved automatically. Answers are not shown in this list.' : 'No corrections yet. Show an answer, then use Edit beside it to correct it or add your own rationale.';
+  $('bSave2').hidden = !here; $('bSave2').disabled = !n; $('saveNote').textContent = here ? n ? `${n} correction${n > 1 ? 's' : ''} in ${short(here)}. The download is a new file, and your original PDF is not changed.` : `There are no corrections in ${short(here)} yet.` : '';
+  $('notes').replaceChildren(...all.map(x => {
+    const li = el('li'), q = numOf(x.f, x.item) || x.n.num, b = el('button', 'go', q ? 'Question ' + q : 'Unnumbered question'), a = el('div', 'ac'), ed = el('button', 'tool', 'Edit'), rm = el('button', 'tool', 'Remove'); b.type = ed.type = rm.type = 'button';
+    const go = () => { const h = homeOf(x.f, x.item); openTab(x.f.id, { p: x.p, y: h ? Math.max(0, h.c.y - 20) / x.f.pages[x.p][1] : 0 }); small(); }; b.onclick = go; ed.onclick = () => { go(); openFixer(x.f, x.item); }; rm.onclick = () => removeNote(x.f, x.item);
+    li.append(b, el('p', 'why', `${short(x.f)}, page ${x.p + 1}. ${tagOf(x.f, x.item, x.n)}${x.n.why && tagOf(x.f, x.item, x.n) !== 'My rationale' ? ', with my rationale' : ''}.`)); a.append(ed, rm); li.append(a); return li;
+  }));
+}
+
+/* ---------- the corrected PDF: always a new file ---------- */
+let made = null, busy = false;
+async function exportPDF() {
+  const f = S.files.find(f => f.id === S.tab); if (!f || busy) return; if (fx) saveFixer(); const list = f.an ? notesIn(f) : [];
+  if (!list.length) return toast(f.an ? 'This PDF has no corrections yet. Show an answer, then use Edit beside it.' : 'The answers in this PDF are still being found.');
+  const say = (t, ready) => { $('svText').textContent = t; $('svGo').hidden = !ready; $('saver').hidden = false; }; busy = true; made = null; say('Making a corrected copy of ' + short(f));
+  try {
+    const notes = list.map(x => { const h = homeOf(f, x.item) || { p: Math.min(x.n.p || 0, f.pages.length - 1), c: { x: 20, y: 20, w: 200, h: 40 }, kind: 'beside' }; return { p: h.p, rect: { x: h.c.x, y: h.c.y, w: h.c.w, h: h.c.h }, beside: h.kind === 'beside', covers: f.pages.flatMap((_, p) => coversOf({ f, p }).filter(c => c.item === x.item && c.kind === 'ans').map(c => ({ p, x: c.x, y: c.y, w: c.w, h: c.h }))), num: numOf(f, x.item) || x.n.num || '', tag: tagOf(f, x.item, x.n), answer: tagOf(f, x.item, x.n) === 'My rationale' ? '' : x.n.answer || '', why: x.n.why || '', printed: printed(f, x.item), changed: changed(f, x.item, x.n) }; });
+    if (!window.CorrectedPDF) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'export.js'; s.onload = ok; s.onerror = () => { s.remove(); no(new Error('library')); }; document.head.append(s); });
+    const b = await blobOf(f); if (!b) throw new Error('missing'); const r = await CorrectedPDF.make(await b.arrayBuffer(), await docOf(f), notes, f.name, (i, n) => say(`Making a corrected copy of ${short(f)}: ${i + 1} of ${n}`));
+    made = { name: f.name.replace(/ \(corrected\)$/, '') + ' (corrected).pdf', blob: new Blob([r.bytes], { type: 'application/pdf' }) };
+    say(`${made.name} is ready, with ${list.length} correction${list.length > 1 ? 's' : ''}.${r.added ? ` ${r.added} did not fit on ${r.added > 1 ? 'their pages' : 'its page'} and ${r.added > 1 ? 'are' : 'is'} written out on a page added at the end.` : ''}`, true); $('svGo').focus({ preventScroll: true });
+  } catch (e) { say(e && /encrypt/i.test(e.message || '') ? 'This PDF is protected, so a corrected copy cannot be made. Save it again without protection, then add that copy.' : 'The corrected copy could not be made. Check your connection and try again.'); }
+  busy = false;
+}
+$('svGo').onclick = async () => {
+  if (!made) return; const { name, blob } = made, done = t => { $('saver').hidden = true; made = null; toast(t); };
+  if (window.claude && claude.use) {
+    const d = await claude.use('downloads'); if (!d) return void ($('svText').textContent = 'Downloads are not available in this view. Open the page in a browser to save the file.');
+    try { await d.save({ filename: name, data: blob }); done('Corrected PDF saved.'); } catch (e) { $('svText').textContent = e && e.code === 'declined' ? 'Not saved. The file is still ready.' : e && e.code === 'too_large' ? 'This file is too large to save from here.' : 'The file could not be saved here. Try again, or open the page in a browser.'; } return;
+  }
+  const file = new File([blob], name, { type: 'application/pdf' });      // on an iPad the share sheet has Save to Files
+  if (navigator.maxTouchPoints > 1 && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return done('Corrected PDF shared.'); } catch (e) { if (e && e.name === 'AbortError') return; } }
+  const a = el('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); done('Corrected PDF downloaded.');
+};
+$('svNo').onclick = () => { $('saver').hidden = true; made = null; }; $('bSave').onclick = $('bSave2').onclick = exportPDF;
 
 /* ---------- zoom and position ---------- */
 const fitZ = () => { const w = Math.max(1, ...S.flat.map(g => g.w)); return Math.max(0.3, Math.min(1.6, (stage.clientWidth - GUT) / w)); };
@@ -341,7 +451,7 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------- fixing covers by hand ---------- */
-function setEdit(on) { S.edit = on; S.sel = null; setAdd(false); document.body.classList.toggle('editing', on); $('bEdit').setAttribute('aria-pressed', on); $('edit').hidden = !on; for (const g of S.flat) if (g.near) covers(g); bar(); }
+function setEdit(on) { if (on && fx) closeFixer(); S.edit = on; S.sel = null; setAdd(false); document.body.classList.toggle('editing', on); $('bEdit').setAttribute('aria-pressed', on); $('edit').hidden = !on; for (const g of S.flat) if (g.near) covers(g); bar(); }
 function setAdd(on) { S.add = on; document.body.classList.toggle('adding', on); $('eAdd').setAttribute('aria-pressed', on); bar(); }
 function change(g, fn) {                          // every correction keeps the page as it was, for Undo
   const k = okey(g), was = S.over.get(k); S.undo.push([k, was && was.covers ? JSON.parse(JSON.stringify(was)) : was ? { ...was } : null]); if (S.undo.length > 60) S.undo.shift();
@@ -386,9 +496,9 @@ $('eUndo').onclick = () => { const u = S.undo.pop(); if (!u) return; S.sel = nul
 $('eReset').onclick = () => { const g = S.flat[S.cur || 0]; if (!g) return; const k = okey(g), was = S.over.get(k); if (!was) return toast(`Page ${g.i + 1} has no corrections.`); S.undo.push([k, JSON.parse(JSON.stringify(was))]); S.sel = null; keep(k, null); refreshPage(k); bar(); toast(`Page ${g.i + 1} is back to the automatic covers. Undo brings your corrections back.`); };
 
 /* ---------- drawer ---------- */
-function openDrawer(tab) { $('drawer').hidden = false; $('bFiles').setAttribute('aria-expanded', true); const f = tab !== 'check'; $('pFiles').hidden = !f; $('pCheck').hidden = f; $('tFiles').setAttribute('aria-selected', f); $('tCheck').setAttribute('aria-selected', !f); }
+function openDrawer(tab = 'files') { $('drawer').hidden = false; $('bFiles').setAttribute('aria-expanded', true); for (const [n, t, p] of [['files', 'tFiles', 'pFiles'], ['check', 'tCheck', 'pCheck'], ['notes', 'tNotes', 'pNotes']]) { $(p).hidden = n !== tab; $(t).setAttribute('aria-selected', n === tab); } if (tab === 'notes') drawNotes(); }
 const closeDrawer = () => { $('drawer').hidden = true; $('bFiles').setAttribute('aria-expanded', false); };
-$('bFiles').onclick = () => $('drawer').hidden ? openDrawer() : closeDrawer(); $('bClose').onclick = closeDrawer; $('tFiles').onclick = () => openDrawer(); $('tCheck').onclick = $('bCheck').onclick = () => openDrawer('check');
+$('bFiles').onclick = () => $('drawer').hidden ? openDrawer() : closeDrawer(); $('bClose').onclick = closeDrawer; $('tFiles').onclick = () => openDrawer(); $('tNotes').onclick = () => openDrawer('notes'); $('tCheck').onclick = $('bCheck').onclick = () => openDrawer('check');
 const small = () => { if (innerWidth < 900) closeDrawer(); };
 let sure = null;
 function drawFiles() {
@@ -403,7 +513,7 @@ function drawFiles() {
   }));
 }
 function move(i, d) { const [f] = S.files.splice(i, 1); S.files.splice(i + d, 0, f); S.files.forEach((f, k) => { f.order = k + 1; saveFile(f); }); rebuild(); drawFiles(); sync.order(); }
-function dropFile(f) { S.files = S.files.filter(x => x !== f); for (const k of [...S.over.keys()]) if (k.startsWith(f.id)) { S.over.delete(k); local.del('over', k); } for (const k of [...S.shown]) if (k.includes(f.id)) S.shown.delete(k); S.undo = S.undo.filter(u => !u[0].startsWith(f.id)); S.sel = null; local.del('files', f.id); local.del('blobs', f.id); if (docs.has(f.id)) { docs.get(f.id).then(d => d.destroy(), () => {}); docs.delete(f.id); } rebuild(); drawFiles(); count(); }
+function dropFile(f) { if (fx && fx.f === f) { clearTimeout(fxT); fx = null; $('fixer').hidden = true; } S.files = S.files.filter(x => x !== f); for (const k of [...S.over.keys()]) if (k.startsWith(f.id)) { S.over.delete(k); local.del('over', k); } for (const k of [...S.shown]) if (k.includes(f.id)) { S.shown.delete(k); S.orig.delete(k); } S.undo = S.undo.filter(u => !u[0].startsWith(f.id)); S.sel = null; local.del('files', f.id); local.del('blobs', f.id); if (docs.has(f.id)) { docs.get(f.id).then(d => d.destroy(), () => {}); docs.delete(f.id); } rebuild(); drawFiles(); count(); }
 function checks() {
   const F = S.files.flatMap(f => (f.pages || []).map((_, p) => ({ f, p }))).filter(g => flagsOf(g).length), go = g => g.f.id === S.tab ? page(g.p) : openTab(g.f.id, { p: g.p }); $('bCheck').hidden = !F.length; $('checkNo').textContent = F.length;
   $('checkNote').textContent = F.length ? 'The answers on these pages could not be placed with certainty. Look at each page, correct the covers if needed, then mark it as checked.' : S.files.some(f => !f.an && f.state !== 'bad') ? 'Pages that need a look will be listed here once the files are read.' : 'Nothing to check. Every answer area was found.';
@@ -421,7 +531,7 @@ $('pick').onchange = e => { const f = [...e.target.files]; e.target.value = ''; 
 let over = 0; const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
 addEventListener('dragenter', e => { if (hasFiles(e)) { over++; $('drop').hidden = false; } }); addEventListener('dragleave', e => { if (hasFiles(e) && --over <= 0) { over = 0; $('drop').hidden = true; } });
 addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); }); addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); over = 0; $('drop').hidden = true; addFiles(e.dataTransfer.files); });
-let gone; function toast(t) { const o = $('toast'); o.textContent = t; o.classList.add('on'); clearTimeout(gone); gone = setTimeout(() => o.classList.remove('on'), 3200); }
+let gone; function toast(t, undo) { const o = $('toast'); o.replaceChildren(el('span', '', t)); if (undo) { const b = el('button', '', 'Undo'); b.type = 'button'; b.onclick = () => { o.classList.remove('on'); undo(); }; o.append(b); } o.classList.add('on'); clearTimeout(gone); gone = setTimeout(() => o.classList.remove('on'), undo ? 9000 : 3200); }
 
 /* ---------- start: everything hidden, back at the page you were on ---------- */
 (async () => {

@@ -111,6 +111,36 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .tog.on small { color: #fff }
 .tog.slim small { display: none }
 
+/* a corrected answer, shown where the printed one was */
+.fixed { position: absolute; z-index: 2; min-width: 230px; min-height: 104px; padding: 8px 12px 10px; background: #fff; color: #17191d; box-shadow: inset 0 0 0 2px var(--main); overflow: auto; font-size: 15px; line-height: 1.4 }
+.fixed.beside { box-shadow: inset 0 0 0 2px var(--main), 0 4px 16px rgb(0 0 0 / .22) }
+.hd1 { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px }
+.tag { padding: 2px 9px; border-radius: 5px; background: var(--main); color: #fff; font-size: 13px; font-weight: 600 }
+.hd1 button { min-height: 32px; padding: 0 4px; border: 0; background: none; color: #43484f; font-size: 13px; text-decoration: underline; text-underline-offset: 2px }
+.fixed p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.fixed .a { font-size: 22px; font-weight: 700; line-height: 1.2 }
+.tog.more { min-height: 26px; background: var(--panel); color: var(--ink); font-weight: 500 }
+
+#fixer { position: fixed; z-index: 15; top: 64px; right: 16px; width: min(420px, calc(100vw - 32px)); max-height: calc(100% - 80px); overflow: auto; padding: 18px 20px 14px; background: var(--panel); border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 16px 48px rgb(0 0 0 / .3) }
+#fixer h2 { margin: 0; font-size: 20px; line-height: 1.2; cursor: move; touch-action: none; user-select: none; -webkit-user-select: none }
+@media (min-width: 1200px) { #fixer { left: 10px; right: auto; top: 116px; width: 308px; max-height: calc(100% - 128px); padding: 16px 16px 12px } }
+#fixer p { margin: 6px 0 0; font-size: 14px; color: var(--dim) }
+#fixer label { display: block; margin: 14px 0 5px; font-size: 15px; font-weight: 600 }
+.ansrow { display: flex; flex-wrap: wrap; gap: 8px }
+#fxLetters { display: flex; gap: 4px }
+#fxLetters button { width: 44px; height: 44px; border: 1.5px solid var(--dim); border-radius: 50%; background: none; font-weight: 600 }
+#fxLetters button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: #fff }
+#fixer input, #fixer textarea { border: 1px solid var(--line); border-radius: 8px; background: var(--stage); font: inherit; font-size: 16px; color: inherit; padding: 9px 11px }
+#fixer input { flex: 1 1 100px; height: 44px }
+#fixer textarea { display: block; width: 100%; resize: vertical; line-height: 1.45 }
+.acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 10px }
+#fxDel { margin-right: auto; margin-left: -12px; color: var(--red) }
+
+#saver { position: fixed; z-index: 16; left: 50%; bottom: 20px; translate: -50% 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: max-content; max-width: min(620px, calc(100vw - 32px)); padding: 12px 14px 12px 18px; background: var(--panel); border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 12px 40px rgb(0 0 0 / .3) }
+#saver p { flex: 1 1 240px; margin: 0; font-size: 15px; overflow-wrap: anywhere }
+#toast button { margin-left: 14px; min-height: 32px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--main); color: #fff; font-weight: 600; pointer-events: auto }
+#toast:not(.on) button { pointer-events: none }
+
 /* fixing covers */
 .editing .cv { cursor: move; touch-action: none; box-shadow: inset 0 0 0 1px var(--coverInk) }
 .editing .cv span { pointer-events: none }
@@ -132,21 +162,22 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 /* drawer */
 #drawer { position: fixed; z-index: 10; inset: 0 auto 0 0; width: min(380px, 100vw); background: var(--panel); box-shadow: 0 0 0 1px var(--line), 0 12px 40px rgb(0 0 0 / .25); display: flex; flex-direction: column }
 .tabs { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line) }
-.tabs [role=tab] { min-height: 44px; padding: 0 14px; border: 0; background: none; font-weight: 600; border-bottom: 3px solid transparent }
+.tabs [role=tab] { min-height: 44px; padding: 0 11px; border: 0; background: none; font-weight: 600; border-bottom: 3px solid transparent }
 .tabs [aria-selected=true] { border-color: var(--red) }
 #bClose { margin-left: auto }
-#pFiles, #pCheck { flex: 1; overflow: auto; padding: 12px 16px 24px }
-#files, #checks { list-style: none; margin: 0 0 16px; padding: 0 }
-#files li, #checks li { padding: 12px 0; border-bottom: 1px solid var(--line) }
+#pFiles, #pCheck, #pNotes { flex: 1; overflow: auto; padding: 12px 16px 24px }
+#files, #checks, #notes { list-style: none; margin: 0 0 16px; padding: 0 }
+#files li, #checks li, #notes li { padding: 12px 0; border-bottom: 1px solid var(--line) }
 #files .nm { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; font-weight: 600; overflow-wrap: anywhere }
-#files .nm:hover, #checks .go:hover { text-decoration: underline }
-#files .in, #checks .why { margin: 2px 0 4px; font-size: 14px; color: var(--dim) }
-#files .ac, #checks .ac { display: flex; flex-wrap: wrap; gap: 2px; margin-left: -10px }
-#files .tool, #checks .tool { font-size: 14px; padding: 0 10px }
-#checks .go { padding: 0; border: 0; background: none; font-weight: 600; text-align: left }
+#files .nm:hover, #checks .go:hover, #notes .go:hover { text-decoration: underline }
+#files .in, #checks .why, #notes .why { margin: 2px 0 4px; font-size: 14px; color: var(--dim) }
+#files .ac, #checks .ac, #notes .ac { display: flex; flex-wrap: wrap; gap: 2px; margin-left: -10px }
+#files .tool, #checks .tool, #notes .tool { font-size: 14px; padding: 0 10px }
+#checks .go, #notes .go { padding: 0; border: 0; background: none; font-weight: 600; text-align: left }
 .small { font-size: 14px; color: var(--dim); margin: 12px 0 0 }
 .big { min-height: 48px; padding: 0 22px; border: 0; border-radius: 10px; background: var(--main); color: #fff; font-weight: 600 }
 .big:hover { background: #95190f }
+.big:disabled { opacity: .45; cursor: default }
 
 /* first screen */
 #empty { min-height: 100%; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: center; gap: clamp(24px, 5vw, 72px); padding: clamp(20px, 5vw, 64px); max-width: 1240px; margin: auto }
@@ -170,6 +201,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 #toast.on { opacity: 1 }
 #drop { position: fixed; z-index: 30; inset: 0; display: grid; place-items: center; background: rgb(179 38 30 / .9); color: #fff; font-size: 28px; font-weight: 700; pointer-events: none }
 
+@media (max-width: 1239px) { #bSave span { display: none } #bSave { width: 44px; padding: 0 } }
 @media (max-width: 860px) { #bar { gap: 2px 4px; padding: 4px 8px } .tool { padding: 0 10px } .ico { padding: 0 } #bFiles span, #bOut2 span { display: none } #bFiles, #bOut2 { width: 44px; padding: 0 } }
 @media (max-width: 700px) { #empty { grid-template-columns: minmax(0, 1fr); align-content: center } .sheet { order: 2; max-width: 460px } .sheet .row:last-child { display: none } .sheet .row.open { border-bottom: 1.5px solid #23262b } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Samplex reviewer</title>
-<meta name="claude:search" content="A private study tool for past exam PDFs. Upload exam PDFs, and the page shows each one in full with the answers and rationales covered, one cover per question. Each PDF has its own tab, with an outline that jumps to each exam year. Tap a cover to reveal that answer, hide it again, zoom, jump between pages, and correct covers by hand. Also known as a PDF answer hider or exam self-test viewer.">
+<meta name="claude:search" content="A private study tool for past exam PDFs. Upload exam PDFs, and the page shows each one in full with the answers and rationales covered, one cover per question. Each PDF has its own tab, with an outline that jumps to each exam year. Wrong or missing answers can be corrected with a rationale, and a corrected copy of the PDF downloaded. Tap a cover to reveal that answer, hide it again, zoom, jump between pages, and correct covers by hand. Also known as a PDF answer hider or exam self-test viewer.">
 <meta name="description" content="Upload past exam PDFs and answer them with every answer covered. Files stay on your device.">
 <meta name="robots" content="noindex">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'"><!-- the page cannot send anything anywhere -->
@@ -28,6 +28,7 @@
   </div>
   <span class="sp"></span>
   <button id="bCheck" class="tool" hidden><span id="checkNo"></span>&nbsp;to check</button>
+  <button id="bSave" class="tool" title="Download corrected PDF" aria-label="Download corrected PDF"><svg viewBox="0 0 20 20"><path d="M10 3v9.5M6 9l4 4 4-4M4 16.5h12"/></svg><span>Corrected PDF</span></button>
   <button id="bEdit" class="tool" aria-pressed="false">Fix covers</button>
   <button id="bHide" class="tool main">Hide all answers</button>
 </header>
@@ -60,9 +61,10 @@
 </div>
 
 <aside id="drawer" hidden aria-label="Files and checks">
-  <div class="tabs" role="tablist"><button id="tFiles" role="tab" aria-selected="true">Files</button><button id="tCheck" role="tab" aria-selected="false">To check</button><button id="bClose" class="tool ico" aria-label="Close"><svg viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
+  <div class="tabs" role="tablist"><button id="tFiles" role="tab" aria-selected="true">Files</button><button id="tCheck" role="tab" aria-selected="false">To check</button><button id="tNotes" role="tab" aria-selected="false">Corrections</button><button id="bClose" class="tool ico" aria-label="Close"><svg viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
   <div id="pFiles"><ol id="files"></ol><button id="bAdd" class="big">Add PDFs</button><p class="small" id="syncNote"></p></div>
   <div id="pCheck" hidden><p class="small" id="checkNote"></p><ul id="checks"></ul></div>
+  <div id="pNotes" hidden><p class="small" id="noteNote"></p><button id="bSave2" class="big">Download corrected PDF</button><p class="small" id="saveNote"></p><ul id="notes"></ul></div>
 </aside>
 
 <div id="edit" hidden>
@@ -77,6 +79,19 @@
   <button id="eReset" class="tool">Reset this page</button>
   <button id="eDone" class="tool main">Done</button>
 </div>
+
+<form id="fixer" hidden role="dialog" aria-labelledby="fxTitle" autocomplete="off">
+  <h2 id="fxTitle"></h2>
+  <p id="fxWas"></p>
+  <label for="fxAns">My answer</label>
+  <div class="ansrow"><div id="fxLetters" role="group" aria-label="Choose a letter"><button type="button">A</button><button type="button">B</button><button type="button">C</button><button type="button">D</button><button type="button">E</button></div><input id="fxAns" maxlength="300" placeholder="or type it"></div>
+  <label for="fxWhy">My rationale (optional)</label>
+  <textarea id="fxWhy" rows="5" maxlength="6000"></textarea>
+  <p id="fxState" role="status"></p>
+  <div class="acts"><button id="fxDel" type="button" class="tool">Remove correction</button><button id="fxUndo" type="button" class="tool">Undo changes</button><button id="fxDone" class="tool main">Done</button></div>
+</form>
+
+<div id="saver" hidden role="status"><p id="svText"></p><button id="svGo" class="tool main">Download</button><button id="svNo" class="tool">Close</button></div>
 
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="drop" hidden><p>Drop the PDFs to add them</p></div>
