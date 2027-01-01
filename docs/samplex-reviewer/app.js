@@ -15,7 +15,8 @@ const S = {
   files: [],                                      // {id,name,size,order,pages:[[w,h]],an:{pages,items},cloud,blob,state}
   over: new Map(),                                // corrected pages: "file_page" -> {covers, labels, ok, t}
   shown: new Set(),                               // answers now showing: "file:item"
-  flat: [], z: 1, fit: true, edit: false, sel: null, add: false, undo: []
+  flat: [], tab: null, at: {}, side: true,                    // the open PDF, the place kept in each, and whether the outline shows
+  z: 1, fit: true, edit: false, sel: null, add: false, undo: []
 };
 
 /* ---------- storage on this device ---------- */
@@ -56,16 +57,17 @@ const sync = {
     }, () => {});
   },
   files(s) {
-    const seen = new Set();
+    const seen = new Set(); let added = false;
     for (const d of s.docs) {
       const r = d.data(); if (!r || this.gone.has(d.id)) continue; seen.add(d.id); const f = S.files.find(f => f.id === d.id);
       if (f) { const moved = f.order !== r.order; f.cloud = r.asset; f.synced = true; if (moved && !this.moving) f.order = r.order; saveFile(f); if (moved) rebuild(); }
-      else if (r.asset) { const n = { id: d.id, name: String(r.name), size: r.size, order: r.order, cloud: r.asset, synced: true, pages: null, an: null, state: 'cloud' }; S.files.push(n); queue(n); }
+      else if (r.asset) { const n = { id: d.id, name: String(r.name), size: r.size, order: r.order, cloud: r.asset, synced: true, pages: null, an: null, state: 'cloud' }; S.files.push(n); added = true; queue(n); }
     }
     if (!s.metadata.fromCache) {
       this.ready = true;
       for (const f of [...S.files]) { if (seen.has(f.id)) continue; if (f.synced) dropFile(f, true); else this.push(f); }
     }
+    if (added) { S.files.sort((a, b) => a.order - b.order); if (S.flat.length) tabs(); else rebuild(); }
     drawFiles(); note();
   },
   push(f) {
@@ -113,14 +115,14 @@ async function addFiles(list) {
   const pdfs = [...list].filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
   if (!pdfs.length) return toast('Choose PDF files.');
   if (pdfs.length < list.length) toast('Only the PDF files were added.');
-  let order = Math.max(0, ...S.files.map(f => f.order)) + 1;
+  let fresh = null; let order = Math.max(0, ...S.files.map(f => f.order)) + 1;
   for (const p of pdfs) {
     const buf = await p.arrayBuffer(); const id = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join('');
     if (S.files.some(f => f.id === id)) { toast(p.name + ' is already here.'); continue; }
     const f = { id, name: p.name.replace(/\.pdf$/i, ''), size: p.size, order: order++, pages: null, an: null, blob: new Blob([buf], { type: 'application/pdf' }) };
-    sync.gone.delete(id); S.files.push(f); await local.set('blobs', id, f.blob); queue(f);
+    sync.gone.delete(id); S.files.push(f); fresh = fresh || id; await local.set('blobs', id, f.blob); queue(f);
   }
-  rebuild(); drawFiles();
+  if (fresh) openTab(fresh); else rebuild(); drawFiles();
 }
 
 /* ---------- reading: find the answers, one file at a time ---------- */
@@ -131,17 +133,17 @@ async function next() {
   if (!S.files.includes(f)) return next(); reading = f.id;
   try {
     work(f.name, 0); const d = await docOf(f);
-    if (!f.pages) { const ps = []; for (let i = 1; i <= d.numPages; i++) { const v = (await d.getPage(i)).getViewport({ scale: 1 }); ps.push([+v.width.toFixed(2), +v.height.toFixed(2)]); } f.pages = ps; rebuild(); }
+    if (!f.pages) { const ps = []; for (let i = 1; i <= d.numPages; i++) { const v = (await d.getPage(i)).getViewport({ scale: 1 }); ps.push([+v.width.toFixed(2), +v.height.toFixed(2)]); } f.pages = ps; if (f.id === S.tab) rebuild(); }
     const facts = [];
     for (let i = 1; i <= d.numPages; i++) {
       work(f.name, (i - 1) / d.numPages, i, d.numPages); const p = await d.getPage(i); facts.push(await Detect.readPage(p, pdfjsLib));
       await new Promise(r => setTimeout(r)); if (!S.files.includes(f)) return next();
     }
-    const an = Detect.findAnswers(facts); for (const p of an.pages) for (const c of p.covers) for (const k of ['x', 'y', 'w', 'h']) c[k] = +c[k].toFixed(2);
-    f.an = an; f.state = null; await saveFile(f); refreshFile(f); sync.push(f);
+    const an = Detect.findAnswers(facts); an.outline = Detect.outline(facts, await bookmarks(d)); if (!an.outline.length) an.outline = tens(an); for (const p of an.pages) for (const c of p.covers) for (const k of ['x', 'y', 'w', 'h']) c[k] = +c[k].toFixed(2);
+    f.an = an; f.state = null; await saveFile(f); refreshFile(f); if (f.id === S.tab) { drawOutline(); where(); } sync.push(f);
   } catch (e) {
     f.state = 'bad'; f.error = e && e.name === 'PasswordException' ? 'This PDF needs a password. Save a copy without one, then add that.' : e && e.message === 'missing' ? 'The PDF is not on this device. Add it again.' : 'This PDF could not be opened.';
-    refreshFile(f);
+    if (f.id === S.tab) rebuild();
   }
   drawFiles(); checks(); next();
 }
@@ -163,19 +165,64 @@ const veiled = g => { const o = S.over.get(okey(g)); return g.f.an && g.f.an.pag
 /* ---------- page list ---------- */
 let seen;
 function rebuild() {
-  const at = here(); S.files.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
+  S.files.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
   if (seen) seen.disconnect(); for (const g of S.flat) wipe(g); pagesEl.replaceChildren(); S.flat = [];
-  for (const f of S.files) {
-    pagesEl.append(el('div', 'fname', f.name)); if (!f.pages) continue;
-    f.pages.forEach(([w, h], p) => { const e = el('div', 'pg'); e.style.setProperty('--w', w); e.style.setProperty('--h', h); const g = { f, p, w, h, e, i: S.flat.length }; e._g = g; S.flat.push(g); pagesEl.append(e); });
-  }
-  const any = S.files.length > 0; $('empty').hidden = any; $('bar').hidden = !any; if (!any) { $('drawer').hidden = true; if (S.edit) setEdit(false); }
+  const f = S.files.find(f => f.id === S.tab) || S.files[0]; S.tab = f ? f.id : null; const at = f && S.at[f.id];
+  if (f && f.pages) f.pages.forEach(([w, h], p) => { const e = el('div', 'pg'); e.style.setProperty('--w', w); e.style.setProperty('--h', h); const g = { f, p, w, h, e, i: p }; e._g = g; S.flat.push(g); pagesEl.append(e); });
+  else if (f) pagesEl.append(el('p', 'soon', f.state === 'bad' ? f.error : 'Opening this PDF'));
+  const any = S.files.length > 0; $('empty').hidden = any; $('bar').hidden = $('tabrow').hidden = !any; tabs(); drawOutline(); if (!any) { $('drawer').hidden = true; if (S.edit) setEdit(false); }
   seen = new IntersectionObserver(es => { for (const x of es) { const g = x.target._g; g.near = x.isIntersecting; if (g.near) draw(g); else wipe(g); } }, { root: stage, rootMargin: '900px 0px' });
   if (S.fit) setZoom(fitZ()); for (const g of S.flat) seen.observe(g.e);
-  $('pageOf').textContent = 'of ' + S.flat.length; if (at) goTo(at); checks(); where();
+  $('pageOf').textContent = 'of ' + S.flat.length; if (at) goTo(at); else stage.scrollTop = 0; checks(); where();
 }
 function wipe(g) { g.near = false; if (g.task) { g.task.cancel(); g.task = null; } if (g.cv) { g.cv.width = g.cv.height = 0; g.cv = null; } g.at = 0; g.e.replaceChildren(); }
 function refreshFile(f) { for (const g of S.flat) if (g.f === f && g.near) draw(g); }
+
+/* ---------- tabs: one per PDF ---------- */
+const short = f => { const end = / - [^-]*$/, cut = f.name.match(end), many = cut && (/samplex|samps/i.test(cut[0]) || S.files.filter(x => x.name.endsWith(cut[0])).length > 1); return (many ? f.name.slice(0, cut.index) : f.name).replace(/_/g, ' '); };
+function tabs() {
+  const box = $('tabs'), had = box.contains(document.activeElement);
+  box.replaceChildren(...S.files.map(f => { const b = el('button', '', short(f)), on = f.id === S.tab; b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; b.title = f.name; b.onclick = () => openTab(f.id); return b; }));
+  const on = box.querySelector('[aria-selected=true]'); if (on) { const l = on.offsetLeft - box.offsetLeft; if (l < box.scrollLeft || l + on.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = l - 30; if (had) on.focus({ preventScroll: true }); }
+}
+function openTab(id, spot) {
+  const f = S.files.find(f => f.id === id); if (!f) return; if (spot) S.at[id] = { y: 0, ...spot };
+  if (S.sel) { S.sel = null; bar(); } S.tab = id; hold = null; rebuild(); remember();
+}
+$('tabs').addEventListener('keydown', e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d) return; e.preventDefault(); e.stopPropagation(); const i = S.files.findIndex(f => f.id === S.tab) + d; if (S.files[i]) openTab(S.files[i].id); });
+
+/* ---------- outline: years, or lectures when a PDF holds one exam ---------- */
+let marks = [];
+function drawOutline() {
+  const f = S.files.find(f => f.id === S.tab), box = $('years'); marks = f && f.an && f.an.outline || [];
+  const under = marks.length && !marks[0].year && marks.some(m => m.year);          // lectures first, years inside each
+  box.replaceChildren(...marks.map((m, i) => {
+    const li = el('li', (m.year ? 'yr' : 'sec') + ((under ? m.year : !m.year && marks.some(x => x.year)) ? ' in' : '')), b = el('button'); b.type = 'button'; if (m.year) b.append(el('b', '', String(m.year))); if (m.label) b.append(el('span', '', m.label));
+    b.title = `${m.year || ''} ${m.label || ''}`.trim() + `, page ${m.p + 1}`; b.onclick = () => { goTo({ id: S.tab, p: m.p, y: m.y / f.pages[m.p][1] - 10 / (f.pages[m.p][1] * S.z) }); where(); current(i); remember(); }; li.append(b); return li;
+  }));
+  $('bOut2').hidden = !marks.length; $('outline').hidden = !marks.length || !S.side; $('bOut2').setAttribute('aria-expanded', !$('outline').hidden); S.mark = -1;
+}
+function current(i) {
+  if (i === S.mark) return; S.mark = i; const box = $('outline'); let on = null;
+  [...$('years').children].forEach((li, k) => { const b = li.firstChild; if (k === i) { b.setAttribute('aria-current', 'true'); on = li; } else b.removeAttribute('aria-current'); });
+  if (!on || box.hidden) return; const r = on.getBoundingClientRect(), q = box.getBoundingClientRect();
+  if (r.left < q.left || r.right > q.right) box.scrollLeft += r.left - q.left - q.width / 3; if (r.top < q.top || r.bottom > q.bottom) box.scrollTop += r.top - q.top - q.height / 3;
+}
+$('bOut2').onclick = () => { S.side = !S.side; $('outline').hidden = !S.side; $('bOut2').setAttribute('aria-expanded', S.side); S.mark = -1; where(); remember(); };
+async function bookmarks(d) {
+  const out = []; let tree = null; try { tree = await d.getOutline(); } catch (e) {} if (!tree) return out;
+  const walk = async (list, depth) => { for (const n of list) {
+    try { const t = typeof n.dest === 'string' ? await d.getDestination(n.dest) : n.dest; if (t && t[0]) { const p = typeof t[0] === 'number' ? t[0] : await d.getPageIndex(t[0]), top = t[1] && (t[1].name === 'XYZ' ? t[3] : /^FitB?H$/.test(t[1].name) ? t[2] : null), v = (await d.getPage(p + 1)).getViewport({ scale: 1 }); out.push({ title: String(n.title), p, y: typeof top === 'number' ? Math.max(0, Math.min(v.height, v.convertToViewportPoint(0, top)[1])) : 0 }); } } catch (e) {}
+    if (depth < 1 && n.items && n.items.length) await walk(n.items, depth + 1);
+  } };
+  await walk(tree, 0); return out.slice(0, 300);
+}
+/* a PDF with no years or lecture titles still gets steps of ten questions */
+function tens(an) {
+  const out = []; let next = 1; an.pages.forEach((p, k) => { for (const c of [...p.covers].sort((a, b) => a.y - b.y)) { const n = an.items[c.item].num; if (n !== null && n >= next && n < next + 10 && an.items[c.item].page === k) { out.push({ year: null, label: `Questions ${next} to ${next + 9}`, p: k, y: Math.max(0, c.y - 4) }); next += 10; } } });
+  return out.length > 1 ? out : [];
+}
+
 function refreshPage(k) { const g = S.flat.find(g => okey(g) === k); if (g && g.near) covers(g); checks(); }
 
 /* covers go in before the picture of the page, so an answer never flashes */
@@ -245,7 +292,7 @@ pagesEl.addEventListener('click', e => {
 });
 
 /* ---------- zoom and position ---------- */
-const fitZ = () => { const w = Math.max(1, ...S.files.flatMap(f => f.pages || []).map(p => p[0])); return Math.max(0.3, Math.min(1.6, (stage.clientWidth - GUT) / w)); };
+const fitZ = () => { const w = Math.max(1, ...S.flat.map(g => g.w)); return Math.max(0.3, Math.min(1.6, (stage.clientWidth - GUT) / w)); };
 function anchor(cx, cy) {                        // the page point under a screen position
   let best = null; for (const g of S.flat) { const r = g.e.getBoundingClientRect(); if (cy <= r.bottom + 18) { best = { g, x: (cx - r.left) / r.width, y: (cy - r.top) / r.height, cx, cy }; break; } } return best;
 }
@@ -259,16 +306,16 @@ const mid = () => { const r = stage.getBoundingClientRect(); return anchor(r.lef
 const zoomBy = k => { S.fit = false; setZoom(S.z * k, mid()); };
 const topOf = () => { const r = stage.getBoundingClientRect(); return anchor(r.left + r.width / 2, r.top + 1); };
 let hold = null, size = '';
-function here() { return hold && S.flat.length ? hold : null; }
 function where() {
   const r = stage.getBoundingClientRect(), a = anchor(r.left + r.width / 2, r.top + Math.min(160, r.height / 3)); if (!a) return; S.cur = a.g.i;
   if (document.activeElement !== $('pageNo')) $('pageNo').value = a.g.i + 1; $('bPrev').disabled = a.g.i === 0; $('bNext').disabled = a.g.i === S.flat.length - 1;
-  const t = topOf(); if (t) hold = { id: t.g.f.id, p: t.g.p, y: t.y };
+  const t = topOf(); if (t) { hold = { id: t.g.f.id, p: t.g.p, y: t.y }; S.at[hold.id] = { p: hold.p, y: hold.y }; }
+  let m = -1; const ref = (r.top + Math.min(160, r.height / 3) - a.g.e.getBoundingClientRect().top) / S.z; marks.forEach((k, i) => { if (k.p < a.g.p || k.p === a.g.p && k.y <= ref) m = i; }); current(Math.max(m, marks.length ? 0 : -1));
 }
-function goTo(h) { const g = S.flat.find(g => g.f.id === h.id && g.p === h.p); if (g) stage.scrollTop += g.e.getBoundingClientRect().top - stage.getBoundingClientRect().top + (h.y || 0) * g.h * S.z; }
+function goTo(h) { const g = S.flat.find(g => g.p === h.p); if (g) stage.scrollTop += g.e.getBoundingClientRect().top - stage.getBoundingClientRect().top + (h.y || 0) * g.h * S.z; }
 function page(i) { const g = S.flat[Math.max(0, Math.min(S.flat.length - 1, i))]; if (!g) return; stage.scrollTop += g.e.getBoundingClientRect().top - stage.getBoundingClientRect().top - 8; where(); remember(); }
 let tick = 0, still; stage.addEventListener('scroll', () => { if (!tick) tick = requestAnimationFrame(() => { tick = 0; where(); }); clearTimeout(still); still = setTimeout(remember, 400); }, { passive: true });
-function remember() { try { localStorage.setItem('samplex-at', JSON.stringify({ ...hold, z: S.z, fit: S.fit })); } catch (e) {} }
+function remember() { try { localStorage.setItem('samplex-at', JSON.stringify({ tab: S.tab, at: S.at, side: S.side, z: S.z, fit: S.fit })); } catch (e) {} }
 const sizes = new ResizeObserver(() => { const k = stage.clientWidth + 'x' + stage.clientHeight; if (k === size || !S.flat.length) { size = k; return; } size = k; const h = hold && { ...hold }; if (S.fit) setZoom(fitZ()); if (h) goTo(h); where(); });
 sizes.observe(stage);
 
@@ -335,7 +382,7 @@ $('bEdit').onclick = () => setEdit(!S.edit); $('eDone').onclick = () => setEdit(
 $('eDel').onclick = () => { const s = S.sel; if (!s) return; S.sel = null; change(s.g, o => o.covers.splice(s.i, 1)); };
 $('eItem').onchange = e => { const s = S.sel, v = e.target.value; change(s.g, o => { let id = v; if (v === '+') { id = 'm' + Date.now().toString(36); o.labels[id] = 'p' + (s.g.p + 1) + '-new'; } o.covers[s.i].item = id; }); };
 $('eLabel').onchange = e => { const s = S.sel, v = e.target.value.trim(); if (v) change(s.g, o => { o.labels[coversOf(s.g)[s.i].item] = v; }); };
-$('eUndo').onclick = () => { const u = S.undo.pop(); if (!u) return; S.sel = null; keep(u[0], u[1]); refreshPage(u[0]); bar(); };
+$('eUndo').onclick = () => { const u = S.undo.pop(); if (!u) return; S.sel = null; keep(u[0], u[1]); const id = u[0].slice(0, u[0].lastIndexOf('_')); if (id !== S.tab) openTab(id, { p: +u[0].slice(u[0].lastIndexOf('_') + 1) }); refreshPage(u[0]); bar(); };
 $('eReset').onclick = () => { const g = S.flat[S.cur || 0]; if (!g) return; const k = okey(g), was = S.over.get(k); if (!was) return toast(`Page ${g.i + 1} has no corrections.`); S.undo.push([k, JSON.parse(JSON.stringify(was))]); S.sel = null; keep(k, null); refreshPage(k); bar(); toast(`Page ${g.i + 1} is back to the automatic covers. Undo brings your corrections back.`); };
 
 /* ---------- drawer ---------- */
@@ -346,7 +393,7 @@ const small = () => { if (innerWidth < 900) closeDrawer(); };
 let sure = null;
 function drawFiles() {
   $('files').replaceChildren(...S.files.map((f, i) => {
-    const li = el('li'), n = el('button', 'nm', f.name), a = el('div', 'ac'); n.type = 'button'; n.onclick = () => { const g = S.flat.find(g => g.f === f); if (g) page(g.i); small(); };
+    const li = el('li'), n = el('button', 'nm', f.name), a = el('div', 'ac'); n.type = 'button'; n.onclick = () => { openTab(f.id); small(); };
     const q = f.an ? Object.keys(f.an.items).length : 0, info = f.state === 'bad' ? f.error : f.an ? `${f.pages.length} pages, ${q} questions covered` : f.pages ? `${f.pages.length} pages, finding the answers` : 'Waiting to open';
     li.append(n, el('p', 'in', info + (f.size > MAXSYNC ? '. Over 32 MB, so it stays on this device.' : f.syncError ? '. ' + f.syncError : '')));
     const act = (t, fn, off) => { const b = el('button', 'tool', t); b.type = 'button'; b.disabled = !!off; b.onclick = fn; a.append(b); };
@@ -358,18 +405,18 @@ function drawFiles() {
 function move(i, d) { const [f] = S.files.splice(i, 1); S.files.splice(i + d, 0, f); S.files.forEach((f, k) => { f.order = k + 1; saveFile(f); }); rebuild(); drawFiles(); sync.order(); }
 function dropFile(f) { S.files = S.files.filter(x => x !== f); for (const k of [...S.over.keys()]) if (k.startsWith(f.id)) { S.over.delete(k); local.del('over', k); } for (const k of [...S.shown]) if (k.includes(f.id)) S.shown.delete(k); S.undo = S.undo.filter(u => !u[0].startsWith(f.id)); S.sel = null; local.del('files', f.id); local.del('blobs', f.id); if (docs.has(f.id)) { docs.get(f.id).then(d => d.destroy(), () => {}); docs.delete(f.id); } rebuild(); drawFiles(); count(); }
 function checks() {
-  const F = S.flat.filter(g => flagsOf(g).length); $('bCheck').hidden = !F.length; $('checkNo').textContent = F.length;
+  const F = S.files.flatMap(f => (f.pages || []).map((_, p) => ({ f, p }))).filter(g => flagsOf(g).length), go = g => g.f.id === S.tab ? page(g.p) : openTab(g.f.id, { p: g.p }); $('bCheck').hidden = !F.length; $('checkNo').textContent = F.length;
   $('checkNote').textContent = F.length ? 'The answers on these pages could not be placed with certainty. Look at each page, correct the covers if needed, then mark it as checked.' : S.files.some(f => !f.an && f.state !== 'bad') ? 'Pages that need a look will be listed here once the files are read.' : 'Nothing to check. Every answer area was found.';
   $('checks').replaceChildren(...F.map(g => {
-    const li = el('li'), n = el('button', 'go', `Page ${g.i + 1}`), a = el('div', 'ac'), ok = el('button', 'tool', 'Mark as checked'), fx = el('button', 'tool', 'Fix covers'); n.type = ok.type = fx.type = 'button';
-    n.onclick = () => { page(g.i); small(); }; fx.onclick = () => { page(g.i); if (!S.edit) setEdit(true); small(); };
+    const li = el('li'), n = el('button', 'go', `${short(g.f)}, page ${g.p + 1}`), a = el('div', 'ac'), ok = el('button', 'tool', 'Mark as checked'), fx = el('button', 'tool', 'Fix covers'); n.type = ok.type = fx.type = 'button';
+    n.onclick = () => { go(g); small(); }; fx.onclick = () => { go(g); if (!S.edit) setEdit(true); small(); };
     ok.onclick = () => { const k = okey(g), o = S.over.get(k); keep(k, { ...(o || {}), ok: true }); refreshPage(k); };
-    li.append(n, el('p', 'why', `${g.f.name}, page ${g.p + 1}. ${flagsOf(g).join(' ')}`)); a.append(fx, ok); li.append(a); return li;
+    li.append(n, el('p', 'why', flagsOf(g).join(' '))); a.append(fx, ok); li.append(a); return li;
   }));
 }
 
 /* ---------- adding files ---------- */
-for (const b of ['bAdd', 'bAdd0']) $(b).onclick = () => $('pick').click();
+for (const b of ['bAdd', 'bAdd0', 'bPlus']) $(b).onclick = () => $('pick').click();
 $('pick').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addFiles(f); };
 let over = 0; const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
 addEventListener('dragenter', e => { if (hasFiles(e)) { over++; $('drop').hidden = false; } }); addEventListener('dragleave', e => { if (hasFiles(e) && --over <= 0) { over = 0; $('drop').hidden = true; } });
@@ -383,7 +430,8 @@ let gone; function toast(t) { const o = $('toast'); o.textContent = t; o.classLi
   let at = null; try { at = JSON.parse(localStorage.getItem('samplex-at')); } catch (e) {}
   if (at && at.fit === false && at.z) { S.fit = false; S.z = at.z; }
   for (const [, f] of await local.all('files')) { if (!f.an || f.an.version !== Detect.VERSION) f.an = null; S.files.push(f); }
-  rebuild(); if (!S.fit) setZoom(S.z); if (at) { goTo(at); where(); } drawFiles(); count();
+  if (at) { S.side = at.side !== false; if (at.id) { S.tab = at.id; S.at[at.id] = { p: at.p, y: at.y }; } else { S.tab = at.tab; S.at = at.at || {}; } }
+  S.files.sort((a, b) => a.order - b.order); rebuild(); if (!S.fit) { const k = S.tab && S.at[S.tab]; setZoom(S.z); if (k) goTo(k); where(); } drawFiles(); count();
   for (const f of S.files) if (!f.an) queue(f);
   sync.start();
 })();

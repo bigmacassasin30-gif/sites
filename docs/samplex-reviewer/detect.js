@@ -4,7 +4,8 @@
    All coordinates are PDF points from the top left of the page, so covers never depend on zoom. */
 (function (root) {
   'use strict';
-  const VERSION = 11;
+  const VERSION = 12;
+  let OLD = false;        // true while the version 11 rules run, see findAnswers()
   const S = 2;            // pixels per point while reading
   const DARK = 165;       // a ruled line is darker than this
   const PALE = 228;       // second look for tables drawn with pale grey lines
@@ -39,6 +40,13 @@
       const l = items[items.length - 1];       // some exports write every glyph on its own
       if (l && l.bold === bold && Math.abs(l.b - o.b) < 0.6 && Math.abs(l.h - o.h) < 0.6 && o.x - l.x - l.w < o.h * 0.17 && o.x - l.x - l.w > -o.h * 0.2) { l.s += o.s; l.w = o.x + o.w - l.x; continue; }
       items.push(o);
+    }
+
+    // text on a coloured bar that runs across the page: lecture titles and year bars
+    for (const o of items) {
+      if (dist(o.bg, [255, 255, 255]) < 40) continue; const y = Math.max(0, Math.min(ch - 1, Math.round((o.y - 0.5) * s))); let n = 0;
+      for (let k = 0; k < 40; k++) { const i = (y * cw + Math.round(cw * (0.1 + k * 0.02))) * 4; if (dist([px[i], px[i + 1], px[i + 2]], o.bg) < 45) n++; }
+      o.bar = n >= 26;
     }
 
     // ink map, 4pt cells: is anything drawn here?
@@ -110,7 +118,12 @@
   const LETTER = /^[([]?\s*[A-FX]\s*[)\].,*?/&]{0,3}\s*([A-F]\s*[*?.]?)?$/;
   const mid = i => i.x + i.w / 2, midY = i => (i.y + i.b) / 2;
 
-  function joinV(vs, x, tol, gap = 4) {             // y ranges where a ruled line stands at x
+  const memo = new WeakMap();
+  function joinV(vs, x, tol, gap = 4) {
+    let m = memo.get(vs); if (!m) memo.set(vs, m = new Map()); const k = x + '|' + tol + '|' + gap; if (!m.has(k)) m.set(k, joined(vs, x, tol, gap));
+    return m.get(k).map(r => [...r]);
+  }
+  function joined(vs, x, tol, gap) {             // y ranges where a ruled line stands at x
     const r = vs.filter(v => Math.abs(v.x - x) <= tol).map(v => [v.y0, v.y1]).sort((a, b) => a[0] - b[0]), out = [];
     for (const q of r) { const l = out[out.length - 1]; if (l && q[0] - l[1] <= gap) l[1] = Math.max(l[1], q[1]); else out.push([...q]); }
     return out;
@@ -146,6 +159,7 @@
       if (r.x - l.x < 8 || r.x - l.x > 45 || l.n < 40 || r.n < 40) continue;
       const g = shape(p, l.x, r.x, 0, 16); if (g) g.ys = joinV(p.vs.filter(v => Math.abs(v.x - l.x) < 3 || Math.abs(v.x - r.x) < 3).map(v => ({ ...v, x: 0 })), 0, 1, 16).filter(y => g.ys.some(z => z[0] < y[1] && z[1] > y[0]));
       if (!g || g.side !== 'right' || g.L > l.x - 100 || g.R < r.x + 100) continue;
+      if (!OLD && p.vs.filter(v => Math.abs(v.x - (l.x + r.x) / 2) < 110 && g.ys.some(y => v.y0 < y[1] && v.y1 > y[0])).length > 16) continue;      // graph paper, such as an ECG strip
       const ys = g.ys.filter(y => y[1] - y[0] > 18 && !known.some(k => k.ys.some(z => Math.min(z[1], y[1]) - Math.max(z[0], y[0]) > 6)) && !p.items.some(i => midY(i) > y[0] && midY(i) < y[1]));
       if (ys.length) out.push({ ...g, ys, pale: true, guess: true, n: ys.reduce((n, y) => n + y[1] - y[0], 0) });
     }
@@ -178,7 +192,7 @@
       f.ys = f.ys.filter(y => y[1] - y[0] > 14 || g.letters.some(i => midY(i) > y[0] && midY(i) < y[1] && y[1] - y[0] > i.h * 1.02));
       if (p.isPale) f.ys = f.ys.filter(y => y[1] - y[0] > 18 && !known.some(k => k.ys.some(z => Math.min(z[1], y[1]) - Math.max(z[0], y[0]) > 6)));
       if (!f.ys.length) continue;
-      const inCol = p.items.filter(i => i.x > g.xl - 3 && i.x + i.w < g.xr + 3 && f.ys.some(y => midY(i) > y[0] && midY(i) < y[1]));
+      const inCol = p.items.filter(i => i.x > g.xl - 3 && i.x + i.w < g.xr + 3 && f.ys.some(y => midY(i) > y[0] && midY(i) < y[1]) && (OLD || g.letters.includes(i) || !LETTER.test(i.s.trim()) || /[.)]/.test(i.s)));
       if (g.letters.length / Math.max(1, inCol.length) < 0.4) continue;
       good.push(f);
     }
@@ -191,8 +205,12 @@
     return good.filter(Boolean).filter((g, i, a) => !a.some((o, j) => j !== i && o.votes > g.votes && !(g.xr < o.xl || g.xl > o.xr) ));
   }
 
+  /* a picture that touches one border hides it for a stretch; the other border shows that the table goes on */
+  function bridge(a, b) { const o = []; for (const r of a) { const l = o[o.length - 1]; if (l && b.some(q => q[0] <= l[1] + 3 && q[1] >= r[0] - 3)) l[1] = r[1]; else o.push([...r]); } return o; }
   function shape(p, xl, xr, votes, gap) {   // where the table, question and rationale columns are
-    const ys = overlap(joinV(p.vs, xl, 2.5, gap), joinV(p.vs, xr, 2.5, gap)); if (!ys.length) return null;
+    let a = joinV(p.vs, xl, 2.5, gap), b = joinV(p.vs, xr, 2.5, gap);
+    if (!OLD) { const a0 = a; a = bridge(a, b); b = bridge(b, a0); }
+    const ys = overlap(a, b); if (!ys.length) return null;
     const top = ys[0][0], bot = ys[ys.length - 1][1], span = ys.reduce((n, r) => n + r[1] - r[0], 0);
     let L = xl, R = xr;
     for (const h of p.hs) if (h.y1 > top - 3 && h.y0 < bot + 3 && h.x0 < xl + 8 && h.x1 > xl - 8 || h.y1 > top - 3 && h.y0 < bot + 3 && h.x0 < xr + 8 && h.x1 > xr - 8) { L = Math.min(L, h.x0); R = Math.max(R, h.x1); }
@@ -342,7 +360,21 @@
   }
 
   /* ---------- step 2: the whole file ---------- */
+  /* Corrections made by hand are stored against question keys. Keys therefore always follow the version 11 numbering:
+     a question found by both gets the old key, and one that only the newer rules find gets a key starting with r. */
   function findAnswers(pages) {
+    OLD = true; let was; try { for (const p of pages) p._pale = null; was = search(pages); } finally { OLD = false; }
+    for (const p of pages) p._pale = null; const now = search(pages), map = {}, used = new Set(); let n = 0;
+    const at = {}; now.pages.forEach((p, k) => p.covers.forEach(c => (at[c.item] = at[c.item] || []).push([k, c])));
+    for (const key in now.items) {
+      let best = null, most = 0; for (const [k, c] of at[key] || []) for (const o of was.pages[k].covers) { if (used.has(o.item) || o.kind !== c.kind) continue; const h = Math.min(c.y + c.h, o.y + o.h) - Math.max(c.y, o.y), w = Math.min(c.x + c.w, o.x + o.w) - Math.max(c.x, o.x); if (h > 0 && w > 0 && h * w > most && (h > c.h * 0.5 || h > o.h * 0.5)) { most = h * w; best = o.item; } }
+      if (!best && !(at[key] || []).length && was.items[key] && !used.has(key) && was.items[key].num === now.items[key].num) best = key;
+      if (best) used.add(best); map[key] = best || 'r' + (++n);
+    }
+    const items = {}; for (const k in now.items) items[map[k]] = now.items[k]; for (const p of now.pages) for (const c of p.covers) c.item = map[c.item];
+    return { version: VERSION, pages: now.pages, items };
+  }
+  function search(pages) {
     const out = pages.map(() => ({ covers: [], flags: [], veil: false })), items = {};
     const newItem = (pi, num, flag) => { const n = Object.keys(items).length, key = 'q' + (n + 1); items[key] = { num, page: pi, label: num === null ? 'p' + (pi + 1) : String(num) }; if (flag) out[pi].flags.push(flag); return key; };
     const own = pages.map(layoutsOf);
@@ -354,6 +386,7 @@
       }
       return [];
     });
+    const nextRow = k => pages[k] && lay[k].length ? lay[k].flatMap(g => rowsOf(pages[k], g)).sort((a, b) => a.y0 - b.y0)[0] : null;
     let cellKey = null; const zones = {};
     let tail = null;                         // number of a question that starts under the last row of a page
     let prev = null;                         // last row of the previous page: {key,row,page}
@@ -393,13 +426,16 @@
           else if (r.letter && !prev.row.letter && (prev.row.num === null) !== (r.num === null)) key = prev.key;
           else if (r.letter && !prev.row.letter && r.num === null && prev.row.num === null && /^([a-z]|[B-F]\s*[.)])/.test(text)) key = prev.key;
         }
-        if (!key && last && r.num === null && !(r.letter && last.group.letter) && last.group.num !== null && (text.replace(CHOICE, '').length < 25 || CHOICE.test(text))) key = last.key;
+        // an empty question cell at the foot of a page: its question stands in the middle of the cell on the next page
+        const ahead = !OLD && r === rows[rows.length - 1] && !first && r.ink && r.num === null && !r.letter && !r.ql.length && nextRow(pi + 1);
+        const starts = ahead && !ahead.head && ahead.num !== null && ahead.ql.length && ahead.ql[0].y - ahead.y0 > 25;
+        if (!starts && !key && last && r.num === null && !(r.letter && last.group.letter) && last.group.num !== null && (text.replace(CHOICE, '').length < 25 || CHOICE.test(text))) key = last.key;
         if (key && r.num !== null && items[key].num === null) { items[key].num = r.num; items[key].label = String(r.num); }
         if (!key) {
           if (!r.letter && !r.ink && r.num === null) { first = false; last = null; continue; }
           let flag = null;
           if (r.flag) flag = r.flag;
-          else if (r.num === null && !r.letter) flag = 'A row here has no question number and no answer letter.';
+          else if (r.num === null && !r.letter && !starts) flag = 'A row here has no question number and no answer letter.';
           key = newItem(pi, r.num, flag);
         }
         if (r.ink) o.covers.push({ x: r.x, y: r.y, w: r.r - r.x, h: r.b - r.y, item: key, kind: 'ans' });
@@ -427,7 +463,9 @@
       const zone = y => (zones[k] || []).some(z => y > z[0] - 2 && y < z[1] + 2) || lay[k].some(g => g.ys.some(z => y > z[0] - 2 && y < z[1] + 2));
       if (tables && !o.veil) { const out = p.items.filter(i => !zone(midY(i))); const near = out.some(q => /^\d{1,3}\s*[.)](?!\d)/.test(q.s.trim()) && q.x < p.w * 0.25 && ['B', 'C', 'D'].every(c => out.some(i => i.y > q.y && i.y < q.y + 190 && CHOICE.test(i.s.trim()) && i.s.trim().replace('(', '')[0].toUpperCase() === c)));
         if (near) { o.veil = true; o.flags.push('Some questions on this page have no cover. The page stays hidden until you check it.'); } }
-      for (const b of pictures(p, o.covers, zone)) { o.covers.push({ ...b, kind: 'ans', item: newItem(k, null, 'A wide picture on this page may hold questions and answers. It stays covered until you check it.') }); }
+      for (const b of pictures(p, o.covers, zone)) {
+        if (!OLD && p.vp.filter(v => v.x > b.x && v.x < b.x + b.w && v.y0 < b.y + b.h && v.y1 > b.y).length > 40) continue;      // an ECG on graph paper belongs to the question
+        o.covers.push({ ...b, kind: 'ans', item: newItem(k, null, 'A wide picture on this page may hold questions and answers. It stays covered until you check it.') }); }
     });
     // number the unnumbered ones by their place on the page
     const seen = {}; for (const k in items) if (items[k].num === null) { const p = items[k].page; seen[p] = (seen[p] || 0) + 1; items[k].label = 'p' + (p + 1) + '-' + seen[p]; }
@@ -491,5 +529,33 @@
   }
   function link(items, pi, n, newItem) { const k = Object.keys(items).filter(k => items[k].num === n && items[k].page <= pi).pop(); return k && !items[k].keyed ? (items[k].keyed = true, k) : (() => { const z = newItem(pi, n); items[z].keyed = true; return z; })(); }
 
-  root.Detect = { VERSION, readPage, findAnswers, _t: { layoutsOf, shape, rowsOf, LETTER, fromLetters, guess, pale } };
+  /* ---------- outline: where each year and each lecture starts ---------- */
+  const YEAR = /(?:^|[^\d])(20[1-4]\d)(?!\d)/;
+  const tidy = t => t.replace(/\s+/g, ' ').replace(/^[\s\-\u2013\u2014:|,.]+|[\s\-\u2013\u2014:|,]+$/g, '').trim();
+  function outline(pages, marks) {
+    if (marks && marks.some(m => YEAR.test(m.title))) return marks.map(m => {
+      const y = m.title.match(YEAR), big = y && pages[m.p] && pages[m.p].items.find(i => i.h > 17 && i.s.trim() === y[1]);
+      return { year: y ? +y[1] : null, label: tidy(y ? m.title.replace(y[1], '') : m.title), p: m.p, y: big ? Math.max(0, big.y - 16) : m.y || 0 };
+    });
+    const out = []; let last = '';
+    pages.forEach((p, k) => {
+      const big = p.items.filter(i => i.h > 17 && /^20[1-4]\d$/.test(i.s.trim()) && i.x < p.w * 0.4), lines = textLines(p.items.filter(i => i.bar && !big.includes(i))), here = [];
+      for (const b of big) here.push({ year: +b.s.trim(), label: tidy(lines.filter(l => l.b > b.y - 2 && l.b < b.b + 8).map(l => l.s).join(', ')), y: b.y - 16 });
+      for (const l of lines) {
+        if (big.some(b => l.b > b.y - 2 && l.b < b.b + 8)) continue;
+        const t = tidy(l.s.replace(/\b(questions?( *(&|and) *choices)?|choices|answers?( *(&|and) *rationales?)?|rationales?|explanations?|key)\b\s*$/ig, '')), y = t.match(YEAR);
+        if (t.replace(/[^A-Za-z]/g, '').length < 3 && !y || /^(legend|exam coverage|coverage|topics?|item no|questions?|answers?|rationale|choices|no\.?|sources?|reference|table of contents)\b|\b(coverage|topics)$|title of lecture/i.test(t) || t.length > 130 || /^\d{1,3}\s*[.)]/.test(t)) continue;
+        here.push({ year: y ? +y[1] : null, label: y ? tidy(t.replace(y[1], '').replace(/^\W*\(\s*\)/, '')) : t, y: l.y - 8 });
+      }
+      here.sort((a, b) => a.y - b.y);
+      for (let i = 1; i < here.length; i++) {            // a title that wraps onto a second line, or a year named twice
+        const a = here[i - 1], b = here[i]; if (!b.year && !a.year && b.y - a.y < 19) { a.label = tidy(a.label + ' ' + b.label); here.splice(i--, 1); } else if (b.year && b.year === a.year && !b.label && b.y - a.y < 90) here.splice(i--, 1);
+      }
+      for (const h of here) { if (h.label.replace(/[^A-Za-z]/g, '').length < 4) h.label = ''; const id = h.year + h.label; if (id === last) continue; last = id; out.push({ ...h, p: k, y: Math.max(0, h.y) }); }
+    });
+    if (out.length < 2 && marks && marks.length > 1) return marks.map(m => ({ year: null, label: tidy(m.title), p: m.p, y: m.y || 0 }));
+    return out;
+  }
+
+  root.Detect = { VERSION, readPage, findAnswers, outline, _t: { layoutsOf, shape, rowsOf, LETTER, fromLetters, guess, pale } };
 })(typeof window !== 'undefined' ? window : globalThis);
